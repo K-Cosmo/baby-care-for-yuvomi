@@ -8,11 +8,12 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24'
@@ -23,3 +24,25 @@ jobs:
           find modules sidecar -name '*.js' -type f -print0 | xargs -0 -r -n1 node --check
           cd sidecar
           npm test
+      - name: Isolated Yuvomi smoke test
+        run: |
+          image=ghcr.io/ulsklyc/yuvomi:2.96.0
+          docker pull "$image"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")
+          echo "Yuvomi test image: $digest"
+          trap 'docker rm -f baby-care-yuvomi-test >/dev/null 2>&1 || true' EXIT
+          docker run --rm -d --name baby-care-yuvomi-test \
+            -p 127.0.0.1:13000:3000 \
+            -e NODE_ENV=production -e SESSION_SECURE=false \
+            -e BASE_URL=http://127.0.0.1:13000 \
+            -e DB_PATH=/data/yuvomi.db -e BACKUP_DIR=/backups \
+            -e MODULES_DIR=/app/modules \
+            --mount "type=bind,src=$PWD/modules,dst=/app/modules,readonly" "$digest"
+          for attempt in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:13000/health >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS --max-time 5 http://127.0.0.1:13000/health >/dev/null
+          node sidecar/tools/smoke-yuvomi.js
