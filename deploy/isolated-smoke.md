@@ -34,6 +34,7 @@ cat > "$testdir/Caddyfile" <<'EOF'
     auto_https off
 }
 http://127.0.0.1:13002 {
+    bind 127.0.0.1
     handle /api/extensions/baby-care/* {
         reverse_proxy 127.0.0.1:13001
     }
