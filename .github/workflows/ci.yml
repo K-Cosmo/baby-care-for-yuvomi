@@ -50,3 +50,19 @@ jobs:
           done
           curl -fsS --max-time 5 http://127.0.0.1:13000/health >/dev/null
           node sidecar/tools/smoke-yuvomi.js
+      - name: Hardened sidecar container smoke test
+        run: |
+          docker build -f sidecar/Containerfile -t baby-care:ci sidecar
+          trap 'docker rm -f baby-care-sidecar-test >/dev/null 2>&1 || true' EXIT
+          docker run -d --name baby-care-sidecar-test --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges -p 127.0.0.1:13001:8080 \
+            -e YUVOMI_INTERNAL_URL=http://127.0.0.1:13000 baby-care:ci
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 2 http://127.0.0.1:13001/api/extensions/baby-care/health; then break; fi
+            sleep 1
+          done
+          test "$(docker exec baby-care-sidecar-test id -u)" = 1000
+          test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' baby-care-sidecar-test)" = true
+          docker exec baby-care-sidecar-test node -e "const fs=require('node:fs'); const s=fs.readFileSync('/proc/self/status','utf8'); if(!/^CapEff:\\s+0+$/m.test(s)||!/^NoNewPrivs:\\s+1$/m.test(s)) process.exit(1)"
+          curl -fsS http://127.0.0.1:13001/api/extensions/baby-care/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13001/api/extensions/baby-care/status)" = 401
