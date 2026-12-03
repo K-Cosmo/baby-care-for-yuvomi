@@ -8,7 +8,7 @@ See [architecture](doc/ARCHITECTURE.md), [product contract](doc/PRODUCT_CONTRACT
 
 ## Development checks
 
-With Node.js 24 LTS: `cd sidecar && npm test`. No dependencies need installation. Tests use synthetic data only. Actual Yuvomi integration remains to be qualified.
+With Node.js 24 LTS: `cd sidecar && npm test`. No dependencies need installation. Tests use synthetic data only. CI also exercises actual Yuvomi 2.96.0 sessions and permissions and a hardened Docker sidecar. Manual browser and rootless target checks remain open. See [development deployment and acceptance](deploy/README.md).
 
 ## License
 
