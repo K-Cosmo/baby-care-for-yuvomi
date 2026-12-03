@@ -1,0 +1,9 @@
+# UX and localization contract
+
+DE and EN from first UI commit; use Yuvomi i18n/design tokens and locale-aware dates, times, numbers, plurals, units and accessibility labels. English identifiers, code, comments, docs, commits, API fields and sanitized logs. No user-visible hardcoded text in logic; stable error codes mapped to localized messages. Test key parity, placeholders and fallback.
+
+Prioritize fast, low-effort capture with few taps, clear ongoing timers and last recorded events. Show recorded versus missing data truthfully; no implied health judgments, score, comparison with other babies, guilt or pressure. Distinguish elapsed time from time of last entry. Provide correction and clear confirmation/recovery for destructive actions; preserve safe unsaved input on errors, never advertise impossible undo or false success. Use consistent Yuvomi navigation and local assets. No telemetry or third-party assets.
+
+Mobile first, wall tablet and desktop. Touch targets generous (aim 44 CSS px where practical), keyboard navigation, visible focus, semantic labels, contrast and status not color alone. Use rem and unitless line-height; respect user text settings, reduced motion; fluid CSS, no layout engine. Verify relevant WCAG 2.2 text resize to 200% and reflow at approximately 320 CSS px, long German labels and error states; bounded scrolling only where genuinely necessary. Avoid unnecessary animation and interruptions. KISS does not excuse low-quality UX.
+
+For materially changed critical journeys, test real behavior: happy path, invalid input, unauthorized/expired session, offline or server failure, duplicate submissions, refresh/navigation, keyboard/focus, narrow screens and DE/EN. Human walkthrough complements automated checks; screenshots alone do not prove accessibility or state correctness. Wall mode must not expose sensitive records or grant writes beyond actual role; qualify the documented integration before promising features.
