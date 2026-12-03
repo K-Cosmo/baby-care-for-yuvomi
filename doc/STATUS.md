@@ -1,6 +1,6 @@
 # Project status
 
-Specification stage. No runtime code, module package, tests, CI, container image or verified deployment exists. Initial repository bootstrap and normative proposal only; acceptance pending human review.
+Normative baseline accepted (PR #1). BUILD-0001 read-only integration skeleton implemented on candidate branch; runtime verification and acceptance pending. No released module, CI, container image or verified deployment exists.
 
 ## Planned
 - 0.1.0: qualify official Yuvomi module/API contracts against target version; module skeleton, backend, fail-closed auth and DE/EN.
@@ -14,4 +14,4 @@ Specification stage. No runtime code, module package, tests, CI, container image
 ## Open qualifications
 Documented Yuvomi interface/session/permissions and wall-display behavior for the target version; module path and version compatibility; exact event/API semantics; JS static toolchain and security scanners; proxy routing; storage/restore; hosted CI/protection and release provenance. No specific at-rest encryption product chosen. No operator-specific backup stack required.
 
-Documentation audit counter starts at zero after bootstrap acceptance; initial review is static only.
+Documentation audit counter: zero after bootstrap acceptance; candidate review remains static unless runtime evidence is recorded.
