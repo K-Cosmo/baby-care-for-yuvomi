@@ -32,6 +32,8 @@ WantedBy=default.target
 If using rootless Pasta and a proxy on the same host, the operator may need `AddHost=test.example.invalid:host-gateway`; keep hostname/TLS verification intact. This is environment-dependent, not a mandatory network configuration. Never use public plaintext HTTP for session traffic. Docker users can apply equivalent --read-only, --cap-drop=ALL, --security-opt=no-new-privileges and loopback port settings. No persistent data volume is required by this read-only probe.
 
 ## Manual acceptance
+
+For a disposable setup without touching production, follow [the isolated rootless browser procedure](isolated-smoke.md).
 - Verify anonymous health returns 200 and anonymous status returns 401 via the proxy; no redirect to a different origin.
 - With synthetic admin and member accounts, open Baby Care; confirm connection success, DE/EN labels, retry, narrow viewport and keyboard focus.
 - Set member module access to none and confirm the API denies access even if called directly; verify read/write both allow this read-only probe. Restore only intended test permissions.
