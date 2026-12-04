@@ -12,6 +12,6 @@ Normative baseline accepted (PR #1). BUILD-0001 read-only integration skeleton i
 - 1.0.0: stable release after human acceptance.
 
 ## Open qualifications
-Actual same-origin browser/target routing and rootless Podman; paired-display denial in actual browser; exact event/API semantics; JS lint/static and security scanner qualification; storage/restore; hosted integration protection and release provenance. Ruleset listing returned empty; branch protection could not be read (403). Do not infer enforcement; explicit manual owner review remains required. No specific at-rest encryption product chosen. No operator-specific backup stack required.
+Actual same-origin browser/target routing and rootless Podman; paired-display denial in actual browser; exact event/API semantics; JS lint/static and security scanner qualification; D-008 dependency-admission enforcement and runtime egress verification; storage/restore; hosted integration protection and release provenance. Ruleset listing returned empty; branch protection could not be read (403). Do not infer enforcement; explicit manual owner review remains required. No specific at-rest encryption product chosen. No operator-specific backup stack required.
 
 Documentation audit counter: zero after bootstrap acceptance; candidate CI evidence is recorded in BUILD-0001; no full audit claimed.
