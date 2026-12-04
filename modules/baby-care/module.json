@@ -1,0 +1,37 @@
+{
+  "manifestVersion": 1,
+  "id": "baby-care",
+  "name": "Baby Care",
+  "version": "0.1.0",
+  "description": "Record infant care events together.",
+  "entry": "index.js",
+  "icon": "baby",
+  "menu": {
+    "show": true,
+    "label": "Baby Care",
+    "labelKey": "title",
+    "icon": "baby",
+    "order": 50
+  },
+  "page": {
+    "composition": "reading",
+    "width": "reading",
+    "navigation": "standard",
+    "responsive": "standard"
+  },
+  "i18n": {
+    "defaultLocale": "en"
+  },
+  "capabilities": {
+    "permissions": {
+      "module": {
+        "label": "Baby Care",
+        "labelKey": "title",
+        "icon": "baby"
+      }
+    },
+    "api": {
+      "prefix": "/api/extensions/baby-care"
+    }
+  }
+}

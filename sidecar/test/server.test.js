@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { createApp } from '../src/server.js';
+
+test('read-only HTTP probe', async (t) => {
+  const server = createApp({ yuvomiUrl: 'http://example.test', fetchImpl: async () => Response.json({
+    user: { id: 1, access_scope: 'family' },
+    permissions: { modules: { 'ext:baby-care': 'read' } },
+  }) });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/extensions/baby-care';
+  assert.equal((await fetch(base + '/health')).status, 200);
+  assert.equal((await fetch(base + '/status')).status, 401);
+  const response = await fetch(base + '/status', { headers: { cookie: 'yuvomi.sid=synthetic' } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { status: 'ready' });
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal((await fetch(base + '/status', { method: 'POST' })).status, 405);
+  assert.equal((await fetch(base + '/missing')).status, 404);
+});
+
+test('German and English locale keys agree', async () => {
+  const load = async (locale) => JSON.parse(await readFile(new URL('../../modules/baby-care/locales/' + locale + '.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(await load('de')).sort(), Object.keys(await load('en')).sort());
+});

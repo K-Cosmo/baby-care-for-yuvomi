@@ -1,6 +1,6 @@
 # Project status
 
-Specification stage. No runtime code, module package, tests, CI, container image or verified deployment exists. Initial repository bootstrap and normative proposal only; acceptance pending human review.
+Normative baseline accepted (PR #1). BUILD-0001 read-only integration skeleton implemented on candidate branch; CI component tests, isolated Yuvomi 2.96.0 integration and hardened Docker runtime checks passed on a3f644cfb26d4920b9562882c449f51b56a5df02. Human browser walkthrough, rootless Podman target verification and acceptance pending. No published module or trusted release image exists.
 
 ## Planned
 - 0.1.0: qualify official Yuvomi module/API contracts against target version; module skeleton, backend, fail-closed auth and DE/EN.
@@ -12,6 +12,6 @@ Specification stage. No runtime code, module package, tests, CI, container image
 - 1.0.0: stable release after human acceptance.
 
 ## Open qualifications
-Documented Yuvomi interface/session/permissions and wall-display behavior for the target version; module path and version compatibility; exact event/API semantics; JS static toolchain and security scanners; proxy routing; storage/restore; hosted CI/protection and release provenance. No specific at-rest encryption product chosen. No operator-specific backup stack required.
+Actual same-origin browser/target routing and rootless Podman; paired-display denial in actual browser; exact event/API semantics; JS lint/static and security scanner qualification; D-008 dependency-admission enforcement and runtime egress verification; storage/restore; hosted integration protection and release provenance. Ruleset listing returned empty; branch protection could not be read (403). Do not infer enforcement; explicit manual owner review remains required. No specific at-rest encryption product chosen. No operator-specific backup stack required.
 
-Documentation audit counter starts at zero after bootstrap acceptance; initial review is static only.
+Documentation audit counter: zero after bootstrap acceptance; candidate CI evidence is recorded in BUILD-0001; no full audit claimed.
