@@ -105,23 +105,28 @@ test('temporary file cleanup identifies failed operations and preserves failure'
 test('rootless module cleanup is confined to the validated temporary module copy', () => {
   const tmp = mkdtempSync(join(process.cwd(), '.bcq-unshare-test-'));
   try {
+    const repo = fileURLToPath(new URL('../../', import.meta.url));
+    const helper = fileURLToPath(new URL('../../deploy/cleanup-module-copy.sh', import.meta.url));
     const bin = join(tmp, 'bin'); mkdirSync(bin);
     writeFileSync(join(bin, 'podman'), '#!/bin/sh\n[ "$1" = unshare ] || exit 1\nshift\nexec "$@"\n', { mode: 0o755 });
     const root = join(tmp, 'baby-care-qualification.Ab12Cd34');
     const outside = join(tmp, 'outside'); mkdirSync(outside); writeFileSync(join(outside, 'keep'), 'synthetic');
-    const run = (dir) => spawnSync('bash', ['deploy/cleanup-module-copy.sh', dir], {
-      encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    const run = (dir, cwd = repo) => spawnSync('bash', [helper, dir], {
+      cwd, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
     });
     assert.notEqual(run(tmp).status, 0, 'unrelated directory rejected');
     mkdirSync(root); writeFileSync(join(root, 'evidence.json'), '{}');
     symlinkSync(outside, join(root, 'modules'));
     assert.notEqual(run(root).status, 0, 'module root symlink rejected');
     rmSync(join(root, 'modules'));
-    mkdirSync(join(root, 'modules'));
-    symlinkSync(outside, join(root, 'modules', 'link'));
-    assert.equal(run(root).status, 0, 'validated module copy removed');
-    assert.equal(existsSync(join(outside, 'keep')), true, 'descendant symlink not followed');
-    assert.equal(existsSync(join(root, 'evidence.json')), true, 'evidence preserved');
+    for (const cwd of [repo, join(repo, 'sidecar')]) {
+      mkdirSync(join(root, 'modules'));
+      symlinkSync(outside, join(root, 'modules', 'link'));
+      const result = run(root, cwd);
+      assert.equal(result.status, 0, `validated module copy removed from ${cwd === repo ? 'repository root' : 'sidecar'}: ${result.stderr.replaceAll(tmp, '<fixture>')}`);
+      assert.equal(existsSync(join(outside, 'keep')), true, 'descendant symlink not followed');
+      assert.equal(existsSync(join(root, 'evidence.json')), true, 'evidence preserved');
+    }
     assert.equal(run(root).status, 0, 'missing module copy is idempotent');
     const alias = join(tmp, 'baby-care-qualification.Zz12Yy34'); symlinkSync(root, alias);
     assert.notEqual(run(alias).status, 0, 'root symlink rejected');
