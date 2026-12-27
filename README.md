@@ -8,7 +8,7 @@ See [architecture](doc/ARCHITECTURE.md), [product contract](doc/PRODUCT_CONTRACT
 
 ## Development checks
 
-With Node.js 24 LTS: `cd sidecar && npm test`. No dependencies need installation. Tests use synthetic data only. The candidate CI targets Yuvomi 2.102.0 sessions and permissions and a hardened Docker sidecar; its updated workflow has not yet been verified. See [development deployment and acceptance](deploy/README.md) and [BUILD-0001 evidence](doc/work/BUILD-0001-integration-baseline.md).
+With Node.js 24 LTS: `cd sidecar && npm test`. No dependencies need installation. Tests use synthetic data only. The owner reports that CI for commit `4594cef` passed against Yuvomi 2.102.0 and a hardened Docker sidecar. See [development deployment and acceptance](deploy/README.md) and [BUILD-0001 evidence](doc/work/BUILD-0001-integration-baseline.md).
 
 ## License
 

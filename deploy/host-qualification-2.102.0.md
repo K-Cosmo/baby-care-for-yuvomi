@@ -85,4 +85,4 @@ Do not put human and display credentials in the same profile. Component tests co
 
 When finished, press Enter in the script terminal. It performs cleanup and prints the path to a sanitized JSON evidence file in a new temporary directory. The file records candidate hashes before and after the run, target identity, tool versions and separate stage results. Manual browser/display and runtime egress remain `INCONCLUSIVE` in JSON even when automatic stages pass: attach the human checklist results separately. An interrupted or failed run is not a successful qualification. Examine `cleanup`; if it failed, remove only resources from that run and record the disposition. Delete synthetic browser profiles when finished.
 
-The candidate CI configuration targets 2.102.0; a successful CI run is still required. Host results and owner acceptance remain separate gates.
+The owner reports a successful CI run for commit `4594cef`; later changes need their own applicable evidence. Host results and owner acceptance remain separate gates.
