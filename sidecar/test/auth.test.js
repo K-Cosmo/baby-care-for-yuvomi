@@ -38,3 +38,27 @@ test('upstream failures fail closed', async () => {
   assert.equal(await authorize(cookie, origin, reply({})), 502);
   assert.equal(await authorize(cookie, origin, async () => { throw Error('offline'); }), 502);
 });
+
+test('permission changes and session revocation apply to the next request', async () => {
+  let level = 'read';
+  let active = true;
+  let calls = 0;
+  const upstream = async () => {
+    calls++;
+    return active ? Response.json(identity(level)) : Response.json({}, { status: 401 });
+  };
+  assert.equal(await authorize(cookie, origin, upstream), 200);
+  level = 'none';
+  assert.equal(await authorize(cookie, origin, upstream), 403);
+  active = false;
+  assert.equal(await authorize(cookie, origin, upstream), 401);
+  assert.equal(calls, 3);
+});
+
+test('malformed upstream identities and permissions fail closed', async () => {
+  for (const body of [null, { user: { id: 0, access_scope: 'family' } },
+    { user: { id: 1, access_scope: 'family', deactivated_at: '2026-01-01' }, permissions: { modules: { 'ext:baby-care': 'write' } } }]) {
+    assert.notEqual(await authorize(cookie, origin, reply(body)), 200);
+  }
+  assert.equal(await authorize(cookie, origin, async () => new Response('{', { status: 200 })), 502);
+});

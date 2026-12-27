@@ -1,6 +1,6 @@
 # Development integration probe (not a production release)
 
-Use an isolated Yuvomi 2.96.0 instance with synthetic accounts. Do not copy production data or credentials. Review the exact PR revision and configure Baby Care permissions before any real care data is recorded in later versions: upstream module default is write, including for members unless restricted; administrators retain write. Paired display credentials are denied.
+Use an isolated Yuvomi 2.102.0 instance with synthetic accounts. Do not copy production data or credentials. Review the exact PR revision and configure Baby Care permissions before any real care data is recorded in later versions: upstream module default is write, including for members unless restricted; administrators retain write. Paired display credentials are denied by the probe.
 
 Build from the checkout using Docker or rootless Podman:
 ```sh
@@ -33,7 +33,7 @@ If using rootless Pasta and a proxy on the same host, the operator may need `Add
 
 ## Manual acceptance
 
-For a disposable setup without touching production, follow [the isolated rootless browser procedure](isolated-smoke.md).
+For a disposable setup without touching production, follow [the isolated rootless browser procedure](host-qualification-2.102.0.md).
 - Verify anonymous health returns 200 and anonymous status returns 401 via the proxy; no redirect to a different origin.
 - With synthetic admin and member accounts, open Baby Care; confirm connection success, DE/EN labels, retry, narrow viewport and keyboard focus.
 - Set member module access to none and confirm the API denies access even if called directly; verify read/write both allow this read-only probe. Restore only intended test permissions.

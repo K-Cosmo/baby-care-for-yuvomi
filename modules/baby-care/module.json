@@ -26,7 +26,7 @@
     "permissions": {
       "module": {
         "label": "Baby Care",
-        "labelKey": "title",
+        "labelKey": "extensions.baby-care.title",
         "icon": "baby"
       }
     },

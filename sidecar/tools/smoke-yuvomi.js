@@ -5,6 +5,8 @@ import { createApp } from '../src/server.js';
 
 // Run only against an empty, disposable Yuvomi instance on loopback.
 const origin = 'http://127.0.0.1:13000';
+const expectedVersion = process.env.YUVOMI_EXPECTED_VERSION || '2.102.0';
+assert.equal(expectedVersion, '2.102.0', 'supported smoke-test target');
 const password = randomBytes(24).toString('hex');
 const key = 'ext:baby-care';
 
@@ -38,7 +40,7 @@ await request('/auth/setup', { method: 'POST', body: {
 }, expected: 201 });
 const admin = await login('test-admin');
 const version = await (await request('/version', { session: admin })).json();
-assert.equal(version.version ?? version.data?.version, '2.96.0', 'Yuvomi version');
+assert.equal(version.version ?? version.data?.version, expectedVersion, 'Yuvomi version');
 await request('/modules', { session: admin });
 const me = await (await request('/auth/me', { session: admin })).json();
 assert.equal(me.permissions.modules[key], 'write', 'admin extension permission');
@@ -69,7 +71,26 @@ try {
   }
   await request('/auth/logout', { method: 'POST', session: member });
   await probe(member, 401);
-  console.log('PASS: Yuvomi 2.96.0 admin, member read/none/write, logout and unauthenticated access');
+  {
+    const display = await (await request('/displays', { method: 'POST', session: admin,
+      body: { display_name: 'Synthetic display' }, expected: 201 })).json();
+    const displayId = display.data?.id;
+    assert.ok(Number.isSafeInteger(displayId), 'created display ID');
+    const issued = await (await request('/displays/' + displayId + '/pairing-code', {
+      method: 'POST', session: admin, body: {}, expected: 201,
+    })).json();
+    assert.ok(typeof issued.data?.code === 'string' && issued.data.code.length > 0, 'pairing code');
+    const paired = await request('/displays/pair', { method: 'POST', body: { code: issued.data.code }, expected: 201 });
+    const displayCookie = paired.headers.getSetCookie().map(value => value.split(';')[0])
+      .find(value => value.startsWith('yuvomi.display='));
+    assert.ok(displayCookie, 'pairing returned a display cookie');
+    const displayMe = await (await request('/auth/me', { session: { cookie: displayCookie } })).json();
+    assert.equal(displayMe.user?.access_scope, 'display', 'paired display recognized by Yuvomi');
+    await probe({ cookie: displayCookie }, 401);
+    await probe({ cookie: admin.cookie + '; ' + displayCookie }, 401);
+    console.log('PASS: paired display and mixed display/human credentials denied');
+  }
+  console.log(`PASS: Yuvomi ${expectedVersion} admin, member read/none/write, logout and unauthenticated access`);
 } finally {
   await new Promise(resolve => server.close(resolve));
 }

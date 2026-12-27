@@ -26,10 +26,9 @@ jobs:
           npm test
       - name: Isolated Yuvomi smoke test
         run: |
-          image=ghcr.io/ulsklyc/yuvomi@sha256:f436a2e7961ae8ff91bbe1d5f981b3519a2161546dbe470a9cb2f759a0982b1d
+          image=ghcr.io/ulsklyc/yuvomi@sha256:698c78a16162292212ee91895c246451cb3cb4241917a69aefe28092817d94d3
           docker pull "$image"
-          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")
-          echo "Yuvomi test image: $digest"
+          echo "Yuvomi test image: $image"
           test_modules=$(mktemp -d)
           cp -R modules/. "$test_modules/"
           chmod 755 "$test_modules"
@@ -40,7 +39,7 @@ jobs:
             -e BASE_URL=http://127.0.0.1:13000 \
             -e DB_PATH=/data/yuvomi.db -e BACKUP_DIR=/backups \
             -e MODULES_DIR=/app/modules \
-            --mount "type=bind,src=$test_modules,dst=/app/modules" "$digest"
+            --mount "type=bind,src=$test_modules,dst=/app/modules" "$image"
           for attempt in $(seq 1 60); do
             if curl -fsS --max-time 2 http://127.0.0.1:13000/health >/dev/null; then
               break
@@ -49,7 +48,7 @@ jobs:
             sleep 2
           done
           curl -fsS --max-time 5 http://127.0.0.1:13000/health >/dev/null
-          node sidecar/tools/smoke-yuvomi.js
+          YUVOMI_EXPECTED_VERSION=2.102.0 node sidecar/tools/smoke-yuvomi.js
       - name: Hardened sidecar container smoke test
         run: |
           docker build -f sidecar/Containerfile -t baby-care:ci sidecar

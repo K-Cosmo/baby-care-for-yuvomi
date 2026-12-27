@@ -1,6 +1,6 @@
 # Project status
 
-Normative baseline accepted (PR #1). BUILD-0001 read-only integration skeleton implemented on candidate branch; CI component tests, isolated Yuvomi 2.96.0 integration and hardened Docker runtime checks passed on a3f644cfb26d4920b9562882c449f51b56a5df02. Human browser walkthrough, rootless Podman target verification and acceptance pending. No published module or trusted release image exists.
+Normative baseline accepted (PR #1). BUILD-0001 read-only integration skeleton is implemented on a candidate branch. Historical CI and Yuvomi 2.96.0 checks passed on a3f644cfb26d4920b9562882c449f51b56a5df02. Human-reported Yuvomi 2.102.0 functional checks passed on candidate hash `e2ecf716d2e20c61eff315559163201ad52bc5b4f6709f7df4630a7f43935ce9` with file cleanup FAIL; a later rootless cleanup fixture and removal of the residual module copy passed, with exact candidate identity not supplied. Earlier browser checks apply to `7a2acc897b9151d4badaccf803eaf97425b73ba33581590c1bf8f1c71aa2d569`. Full final-candidate end-to-end and CI evidence remain outstanding. See [BUILD-0001](work/BUILD-0001-integration-baseline.md). Acceptance remains pending. No published module or trusted release image exists.
 
 ## Planned
 - 0.1.0: qualify official Yuvomi module/API contracts against target version; module skeleton, backend, fail-closed auth and DE/EN.
@@ -12,6 +12,6 @@ Normative baseline accepted (PR #1). BUILD-0001 read-only integration skeleton i
 - 1.0.0: stable release after human acceptance.
 
 ## Open qualifications
-Actual same-origin browser/target routing and rootless Podman; paired-display denial in actual browser; exact event/API semantics; JS lint/static and security scanner qualification; D-008 dependency-admission enforcement and runtime egress verification; storage/restore; hosted integration protection and release provenance. Ruleset listing returned empty; branch protection could not be read (403). Do not infer enforcement; explicit manual owner review remains required. No specific at-rest encryption product chosen. No operator-specific backup stack required.
+Exact-candidate host cleanup and CI; paired-display denial in actual browser; exact event/API semantics; JS lint/static and security scanner qualification; D-008 dependency-admission enforcement and runtime egress verification; storage/restore; hosted integration protection and release provenance. Ruleset listing returned empty; branch protection could not be read (403). Do not infer enforcement; explicit manual owner review remains required. No specific at-rest encryption product chosen. No operator-specific backup stack required.
 
 Documentation audit counter: zero after bootstrap acceptance; candidate CI evidence is recorded in BUILD-0001; no full audit claimed.

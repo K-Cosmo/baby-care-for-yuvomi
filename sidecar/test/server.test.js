@@ -27,3 +27,14 @@ test('German and English locale keys agree', async () => {
   const load = async (locale) => JSON.parse(await readFile(new URL('../../modules/baby-care/locales/' + locale + '.json', import.meta.url), 'utf8'));
   assert.deepEqual(Object.keys(await load('de')).sort(), Object.keys(await load('en')).sort());
 });
+
+test('permission label uses the translation namespace in both locales', async () => {
+  const moduleDir = new URL('../../modules/baby-care/', import.meta.url);
+  const manifest = JSON.parse(await readFile(new URL('module.json', moduleDir), 'utf8'));
+  const labelKey = manifest.capabilities.permissions.module.labelKey;
+  assert.equal(labelKey, 'extensions.baby-care.title');
+  for (const [locale, expected] of [['de', 'Babypflege'], ['en', 'Baby Care']]) {
+    const messages = JSON.parse(await readFile(new URL('locales/' + locale + '.json', moduleDir), 'utf8'));
+    assert.equal(messages[labelKey.slice('extensions.baby-care.'.length)], expected);
+  }
+});
