@@ -1,0 +1,8 @@
+{
+  "title": "Baby Care",
+  "loading": "Checking connection…",
+  "ready": "Connection established. Care tracking is not available in this development version.",
+  "denied": "You do not have access to Baby Care. Check your session and household permissions.",
+  "unavailable": "Baby Care is unavailable. Check the service and try again.",
+  "retry": "Try again"
+}

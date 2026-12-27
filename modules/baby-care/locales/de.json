@@ -1,0 +1,8 @@
+{
+  "title": "Babypflege",
+  "loading": "Verbindung wird geprüft…",
+  "ready": "Verbindung hergestellt. Das Pflegeprotokoll ist in dieser Entwicklungsversion noch nicht verfügbar.",
+  "denied": "Du hast keinen Zugriff auf die Babypflege. Prüfe deine Anmeldung und Haushaltsberechtigungen.",
+  "unavailable": "Babypflege ist nicht erreichbar. Prüfe den Dienst und versuche es erneut.",
+  "retry": "Erneut versuchen"
+}
