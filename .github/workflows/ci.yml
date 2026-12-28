@@ -68,8 +68,6 @@ jobs:
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/baby-care-playwright
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -80,6 +78,8 @@ jobs:
           node-version: '24.24.0'
           package-manager-cache: false
       - name: Install host tools and reviewed browser dependency
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/baby-care-playwright
         run: |
           sudo apt-get update
           sudo apt-get install -y podman caddy
@@ -88,6 +88,8 @@ jobs:
       - name: Prepare disposable Yuvomi image
         run: podman pull ghcr.io/ulsklyc/yuvomi@sha256:698c78a16162292212ee91895c246451cb3cb4241917a69aefe28092817d94d3
       - name: Run isolated browser acceptance
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/baby-care-playwright
         run: bash deploy/qualify-mvp.sh --browser-tests
       - name: Upload browser report, visual candidates and failure traces
         if: always()
