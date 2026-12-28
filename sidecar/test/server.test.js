@@ -38,3 +38,16 @@ test('permission label uses the translation namespace in both locales', async ()
     assert.equal(messages[labelKey.slice('extensions.baby-care.'.length)], expected);
   }
 });
+
+test('household settings entry uses a valid localized Yuvomi label key', async () => {
+  const moduleDir = new URL('../../modules/baby-care/', import.meta.url);
+  const manifest = JSON.parse(await readFile(new URL('module.json', moduleDir), 'utf8'));
+  assert.deepEqual(manifest.settings.sections, ['household']);
+  assert.equal(manifest.settings.labelKey, 'title');
+  assert.match(manifest.settings.labelKey, /^[a-z][a-z0-9._-]{0,79}$/);
+  assert.ok((await readFile(new URL(manifest.settings.entry, moduleDir), 'utf8')).includes('export async function render'));
+  for (const locale of ['de', 'en']) {
+    const messages = JSON.parse(await readFile(new URL(`locales/${locale}.json`, moduleDir), 'utf8'));
+    assert.ok(messages[manifest.settings.labelKey]);
+  }
+});

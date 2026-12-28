@@ -1,0 +1,89 @@
+/* Module-local composition built on the host's colors, surfaces and controls. */
+.baby-care, .baby-care-settings {
+  --bc-space-1: var(--space-1, .25rem);
+  --bc-space-2: var(--space-2, .5rem);
+  --bc-space-3: var(--space-3, .75rem);
+  --bc-space-4: var(--space-4, 1rem);
+  --bc-space-6: var(--space-6, 1.5rem);
+  --bc-space-8: var(--space-8, 2rem);
+  --bc-control: 2.75rem;
+  --bc-radius: var(--radius-lg, 1rem);
+  color: var(--color-text-primary);
+  line-height: 1.5;
+}
+.baby-care { display: grid; gap: var(--bc-space-4); min-width: 0; }
+.baby-care > .btn, .baby-care__section > .btn { justify-self: start; }
+.baby-care :is(h2, h3, p), .baby-care-settings :is(h3, p) { margin: 0; }
+.baby-care h2, .baby-care-settings h3 { font-size: var(--text-lg, 1.125rem); line-height: 1.3; font-weight: var(--font-weight-semibold, 600); }
+.baby-care h3 { font-size: var(--text-base, 1rem); line-height: 1.35; font-weight: var(--font-weight-semibold, 600); }
+.baby-care__status {
+  justify-self: start; color: var(--color-text-secondary); font-size: var(--text-sm, .875rem);
+  line-height: 1.4; overflow-wrap: anywhere; padding: var(--bc-space-1) var(--bc-space-2);
+  border: 1px solid var(--color-border-subtle); border-radius: var(--radius-sm, .625rem); background: var(--color-surface);
+}
+.baby-care__notice { padding: var(--bc-space-4); background: var(--color-surface); border: 1px solid var(--color-border-subtle); border-radius: var(--bc-radius); }
+.baby-care__tabs { display: flex; flex-wrap: wrap; gap: var(--bc-space-2); padding-block: var(--bc-space-2); border-bottom: 1px solid var(--color-border-subtle); }
+.baby-care__tabs button { background: var(--color-surface); border: 1px solid var(--color-border); color: var(--color-text-secondary); }
+.baby-care__tabs [aria-selected="true"] { background: var(--color-fill-well); border-color: var(--color-border-control); color: var(--color-text-primary); font-weight: var(--font-weight-semibold, 600); }
+.baby-care__panel, .baby-care__section { display: grid; align-content: start; gap: var(--bc-space-3); min-width: 0; }
+.baby-care__panel { gap: var(--bc-space-6); }
+.baby-care__section > p, .baby-care__section > div > p:only-child { color: var(--color-text-secondary); }
+.baby-care__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: var(--bc-space-3); }
+.baby-care__tile, .baby-care__event, .baby-care__capture, .baby-care-settings {
+  min-width: 0; background: var(--color-surface); border: 1px solid var(--color-border-subtle); border-radius: var(--bc-radius);
+}
+.baby-care__tile { display: grid; align-content: start; gap: var(--bc-space-2); padding: var(--bc-space-4); border-inline-start: .25rem solid var(--color-accent); overflow-wrap: anywhere; }
+.baby-care__tile p { color: var(--color-text-secondary); }
+.baby-care__sleep { border-inline-start-color: var(--color-info); }
+.baby-care__breastfeeding, .baby-care__bottle { border-inline-start-color: var(--color-success); }
+.baby-care__diaper { border-inline-start-color: var(--color-warning); }
+.baby-care__event {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--bc-space-3); margin-block: var(--bc-space-2);
+  padding: var(--bc-space-4); border-inline-start-width: .25rem;
+}
+.baby-care__event[data-active="true"] { background: var(--color-surface-raised, var(--color-surface)); }
+.baby-care__event-content { display: grid; gap: var(--bc-space-1); flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; }
+.baby-care__event-actions, .baby-care__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bc-space-2); }
+.baby-care__event-actions:empty { display: none; }
+.baby-care__event-actions button, .baby-care__actions button { flex: 0 1 auto; }
+.baby-care__elapsed { color: var(--color-text-primary); font-weight: var(--font-weight-semibold, 600); }
+.baby-care__icon { flex: none; }
+.baby-care__capture { container-type: inline-size; display: grid; gap: var(--bc-space-4); width: min(100%, 42rem); padding: var(--bc-space-4); box-sizing: border-box; }
+.baby-care__form { display: grid; gap: var(--bc-space-4); min-width: 0; }
+.baby-care__fields { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--bc-space-4); min-width: 0; margin: 0; padding: 0; border: 0; }
+.baby-care__field { display: grid; align-content: start; gap: var(--bc-space-2); min-width: 0; font-size: var(--text-sm, .875rem); font-weight: var(--font-weight-medium, 500); }
+.baby-care__field--notesOptional, .baby-care__field--breastfeedingMode, .baby-care__segments { grid-column: 1 / -1; }
+.baby-care__form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--bc-space-2); padding-top: var(--bc-space-4); border-top: 1px solid var(--color-border-subtle); }
+.baby-care__form-actions button { flex: 1 1 100%; }
+.baby-care__form-status:empty { display: none; }
+.baby-care__form-status { color: var(--color-text-primary); overflow-wrap: anywhere; }
+.baby-care__segments { min-width: 0; margin: 0; padding: 0; border: 0; }
+.baby-care__segments legend { margin-bottom: var(--bc-space-2); font-size: var(--text-sm, .875rem); font-weight: var(--font-weight-medium, 500); }
+.baby-care__segments .segmented { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 100%; box-sizing: border-box; }
+.baby-care__segments .baby-care__segments--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.baby-care .baby-care__segments label { display: inline-flex; position: relative; min-width: 0; min-height: var(--bc-control); padding: var(--bc-space-2); text-align: center; white-space: normal; overflow-wrap: anywhere; }
+.baby-care .baby-care__segments input { position: absolute; width: 1px; height: 1px; min-height: 0; opacity: 0; }
+.baby-care__segments label:has(input:checked) { background: var(--seg-active-bg); box-shadow: var(--seg-active-shadow); color: var(--color-text-primary); font-weight: var(--font-weight-semibold, 600); }
+.baby-care__segments label:focus-within { outline: var(--focus-ring-width, .18rem) solid var(--focus-ring-color, var(--color-accent)); outline-offset: var(--focus-ring-offset, .15rem); }
+.baby-care label:not(.segmented__item) { display: grid; gap: var(--bc-space-2); }
+.baby-care :is(input:not([type="radio"]):not([type="hidden"]), select, textarea) {
+  box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; min-height: var(--bc-control);
+  padding: var(--bc-space-2) var(--bc-space-3); border: 1px solid var(--color-border-control); border-radius: var(--radius-sm, .625rem);
+  background: var(--color-field-bg); color: var(--color-text-primary); font: inherit; font-size: var(--text-base, 1rem);
+}
+.baby-care textarea { min-height: 5.5rem; resize: vertical; }
+.baby-care button, .baby-care-settings button { min-height: var(--bc-control); max-width: 100%; white-space: normal; }
+.baby-care button:disabled, .baby-care-settings button:disabled { cursor: default; opacity: .6; }
+.baby-care :focus-visible, .baby-care-settings :focus-visible { outline: var(--focus-ring-width, .18rem) solid var(--focus-ring-color, var(--color-accent)); outline-offset: var(--focus-ring-offset, .15rem); }
+.baby-care [hidden], .baby-care-settings [hidden] { display: none !important; }
+.baby-care-settings { display: grid; justify-items: start; gap: var(--bc-space-3); padding: var(--bc-space-4); overflow-wrap: anywhere; }
+.baby-care-settings p { color: var(--color-text-secondary); }
+@container (min-width: 32rem) {
+  .baby-care__fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .baby-care__form-actions button { flex: 0 0 auto; }
+  .baby-care__segments .baby-care__segments--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .baby-care__segments .baby-care__segments--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .baby-care *, .baby-care-settings * { scroll-behavior: auto; }
+}

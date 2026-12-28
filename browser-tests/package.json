@@ -1,0 +1,12 @@
+{
+  "name": "baby-care-browser-tests",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  },
+  "scripts": {
+    "test": "playwright test"
+  }
+}

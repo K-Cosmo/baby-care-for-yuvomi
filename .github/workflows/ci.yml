@@ -65,3 +65,71 @@ jobs:
           docker exec baby-care-sidecar-test node -e "const fs=require('node:fs'); const s=fs.readFileSync('/proc/self/status','utf8'); if(!/^CapEff:\\s+0+$/m.test(s)||!/^NoNewPrivs:\\s+1$/m.test(s)) process.exit(1)"
           curl -fsS http://127.0.0.1:13001/api/extensions/baby-care/health
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13001/api/extensions/baby-care/status)" = 401
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Install host tools and reviewed browser dependency
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/baby-care-playwright
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman caddy
+          npm ci --prefix browser-tests --ignore-scripts --no-audit --no-fund
+          node browser-tests/node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Allow Chromium user namespaces on the disposable runner
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/baby-care-playwright
+        run: |
+          set -euo pipefail
+          printf 'AppArmor and user namespace diagnostics:\n'
+          sudo aa-status
+          for setting in /proc/sys/kernel/apparmor_restrict_unprivileged_userns /proc/sys/kernel/unprivileged_userns_clone /proc/sys/user/max_user_namespaces; do
+            if [ -r "$setting" ]; then printf '%s: ' "$setting"; cat "$setting"; else printf '%s: unavailable\n' "$setting"; fi
+          done
+          test "$(node -p "require('./browser-tests/node_modules/@playwright/test/package.json').version")" = 1.66.1
+          test "$(node -p 'process.platform + "-" + process.arch')" = linux-x64
+          revision=$(node -p "require('./browser-tests/node_modules/playwright-core/browsers.json').browsers.find(b => b.name === 'chromium-headless-shell').revision")
+          [[ "$revision" =~ ^[0-9]+$ ]]
+          target=/opt/baby-care-playwright
+          test -d "$PLAYWRIGHT_BROWSERS_PATH" && test ! -L "$PLAYWRIGHT_BROWSERS_PATH"
+          test ! -e "$target" && test ! -L "$target"
+          sudo mv -- "$PLAYWRIGHT_BROWSERS_PATH" "$target"
+          sudo chown -R root:root "$target"
+          executable="$target/chromium_headless_shell-$revision/chrome-headless-shell-linux64/chrome-headless-shell"
+          test -f "$executable" && test -x "$executable" && test ! -L "$executable"
+          test "$(realpath -e "$executable")" = "$executable"
+          test -z "$(find "$target" \( -type f -o -type d \) -perm /022 -print -quit)"
+          printf 'Selected Playwright headless executable: %s\n' "$executable"
+          profile=/etc/apparmor.d/baby-care-playwright
+          test ! -e "$profile" && test ! -L "$profile"
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile baby-care-playwright %s flags=(unconfined) {\n  userns,\n}\n' "$executable" | sudo tee "$profile" >/dev/null
+          sudo chown root:root "$profile"
+          sudo chmod 0644 "$profile"
+          sudo apparmor_parser -r "$profile"
+          printf 'Loaded profile: '
+          sudo cat /sys/kernel/security/apparmor/profiles | grep -F 'baby-care-playwright ('
+      - name: Prepare disposable Yuvomi image
+        run: podman pull ghcr.io/ulsklyc/yuvomi@sha256:698c78a16162292212ee91895c246451cb3cb4241917a69aefe28092817d94d3
+      - name: Run isolated browser acceptance
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: /opt/baby-care-playwright
+        run: bash deploy/qualify-mvp.sh --browser-tests
+      - name: Upload browser report, visual candidates and failure traces
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: baby-care-browser-report
+          path: |
+            browser-tests/playwright-report/
+            browser-tests/test-results/
+          if-no-files-found: warn
+          retention-days: 3

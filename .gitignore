@@ -1,1 +1,8 @@
 /.upstream/
+
+# Local browser test dependencies, generated reports and synthetic state.
+/browser-tests/node_modules/
+/browser-tests/playwright-report/
+/browser-tests/test-results/
+/browser-tests/.auth/
+/browser-tests/.cache/
