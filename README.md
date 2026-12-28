@@ -2,7 +2,7 @@
 
 An independent, self-hosted Yuvomi extension for recording actual infant care events and sharing a factual care history between caregivers.
 
-**Status:** early development; no installable release. The integration probe does not record care data.
+**Status:** early development; no installable release. A functional care-recording MVP is under development; target and human acceptance are pending.
 
 See [architecture](doc/ARCHITECTURE.md), [product contract](doc/PRODUCT_CONTRACT.md), [status](doc/STATUS.md) and [BUILD-0001](doc/work/BUILD-0001-integration-baseline.md).
 

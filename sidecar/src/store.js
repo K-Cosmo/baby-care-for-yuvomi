@@ -1,0 +1,122 @@
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, openSync, statSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+
+const fail = code => { throw Object.assign(new Error(code), { code }); };
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const instant = value => {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) fail('invalid_input');
+  const [date, time] = value.split('T');
+  const calendar = new Date(date + 'T00:00:00Z');
+  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 10) !== date || Number(time.slice(0, 2)) > 23 || Number(time.slice(3, 5)) > 59 || (time[5] === ':' && Number(time.slice(6, 8)) > 59)) fail('invalid_input');
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) fail('invalid_input');
+  return new Date(parsed).toISOString();
+};
+
+export function validateEvent(input, now = Date.now()) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) fail('invalid_input');
+  if (Object.keys(input).some(k => !['id', 'childId', 'type', 'startedAt', 'endedAt', 'details', 'notes'].includes(k))) fail('invalid_input');
+  const { id, childId, type, details } = input;
+  if (typeof id !== 'string' || !uuid.test(id) || !Number.isSafeInteger(childId) || childId < 1 || !['breastfeeding', 'bottle', 'diaper', 'sleep', 'note'].includes(type)) fail('invalid_input');
+  const startedAt = instant(input.startedAt);
+  const endedAt = input.endedAt == null ? null : instant(input.endedAt);
+  if (Date.parse(startedAt) > now || (endedAt && Date.parse(endedAt) > now)) fail('invalid_input');
+  if (endedAt && endedAt < startedAt) fail('invalid_input');
+  if (!['sleep', 'breastfeeding'].includes(type) && endedAt !== null) fail('invalid_input');
+  if (!details || typeof details !== 'object' || Array.isArray(details)) fail('invalid_input');
+  const keys = Object.keys(details);
+  if (type === 'breastfeeding' && (keys.some(k => !['side', 'durationUnknown'].includes(k)) || !['left', 'right', 'both', 'unknown'].includes(details.side) || ('durationUnknown' in details && (details.durationUnknown !== true || endedAt !== null)))) fail('invalid_input');
+  if (type === 'bottle' && (keys.some(k => !['ml', 'milkType'].includes(k)) || !Number.isFinite(details.ml) || details.ml < 0 || details.ml > 2000 || (details.milkType != null && !['breastmilk', 'formula', 'mixed', 'other'].includes(details.milkType)))) fail('invalid_input');
+  if (type === 'diaper' && (keys.length !== 1 || !['wet', 'stool', 'both'].includes(details.kind))) fail('invalid_input');
+  if (['sleep', 'note'].includes(type) && keys.length) fail('invalid_input');
+  const notes = input.notes ?? '';
+  if (typeof notes !== 'string' || notes.length > 2000) fail('invalid_input');
+  if (type === 'note' && !notes.trim()) fail('invalid_input');
+  return { id: id.toLowerCase(), childId, type, startedAt, endedAt, details, notes };
+}
+
+export function openStore(path, { now = Date.now } = {}) {
+  if (path !== ':memory:') {
+    const directory = statSync(dirname(resolve(path)));
+    if (!directory.isDirectory() || (directory.mode & 0o077) !== 0) throw Error('Data directory must be private');
+    const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+    try { const file = fstatSync(fd); if (!file.isFile() || (file.mode & 0o077) !== 0) throw Error('Database file must be private'); }
+    finally { closeSync(fd); }
+  }
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA busy_timeout=5000;');
+    const version = db.prepare('PRAGMA user_version').get().user_version;
+    if (version > 2) throw Error('Unsupported database version');
+    if (version === 0) db.exec(`BEGIN IMMEDIATE;
+    CREATE TABLE children (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL);
+    INSERT INTO children(created_at) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+    CREATE TABLE events (id TEXT PRIMARY KEY, child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      type TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, details TEXT NOT NULL, notes TEXT NOT NULL,
+      creator INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, revision INTEGER NOT NULL);
+    CREATE INDEX events_history ON events(child_id, started_at DESC, id DESC);
+    CREATE TABLE requests (id TEXT PRIMARY KEY, payload TEXT NOT NULL, child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE);
+      PRAGMA user_version=1; COMMIT;`);
+    if (version < 2) db.exec(`BEGIN IMMEDIATE;
+      CREATE INDEX events_type_time ON events(child_id, type, started_at DESC, id DESC);
+      PRAGMA user_version=2; COMMIT;`);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  const row = value => value && ({ id: value.id, childId: value.child_id, type: value.type, startedAt: value.started_at,
+    endedAt: value.ended_at, details: JSON.parse(value.details), notes: value.notes, creator: value.creator,
+    createdAt: value.created_at, updatedAt: value.updated_at, revision: value.revision });
+  const tx = fn => { db.exec('BEGIN IMMEDIATE'); try { const result = fn(); db.exec('COMMIT'); return result; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+  const get = id => row(db.prepare('SELECT * FROM events WHERE id=?').get(id));
+  const overlap = e => {
+    if (!['sleep', 'breastfeeding'].includes(e.type)) return;
+    const unknown = e.type === 'breastfeeding' && e.details.durationUnknown === true;
+    if (!unknown && e.endedAt === null && db.prepare(`SELECT 1 FROM events WHERE child_id=? AND type=? AND id<>? AND ended_at IS NULL AND COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 LIMIT 1`).get(e.childId, e.type, e.id)) fail('active_timer');
+    if (unknown) {
+      if (db.prepare(`SELECT 1 FROM events WHERE child_id=? AND type=? AND id<>? AND ((COALESCE(json_extract(details,'$.durationUnknown'),0)=1 AND started_at=?) OR (COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 AND started_at<=? AND COALESCE(ended_at,'9999')>?)) LIMIT 1`).get(e.childId, e.type, e.id, e.startedAt, e.startedAt, e.startedAt)) fail('overlap');
+    } else if (db.prepare(`SELECT 1 FROM events WHERE child_id=? AND type=? AND id<>? AND ((COALESCE(json_extract(details,'$.durationUnknown'),0)=1 AND started_at>=? AND started_at<COALESCE(?, '9999')) OR (COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 AND started_at<COALESCE(?, '9999') AND COALESCE(ended_at,'9999')>?)) LIMIT 1`).get(e.childId, e.type, e.id, e.startedAt, e.endedAt, e.endedAt, e.startedAt)) fail('overlap');
+  };
+  return {
+    close: () => db.close(),
+    child: () => db.prepare('SELECT id, created_at AS createdAt FROM children ORDER BY id LIMIT 1').get() ?? null,
+    createChild: () => tx(() => { if (db.prepare('SELECT 1 FROM children LIMIT 1').get()) fail('conflict'); db.prepare('INSERT INTO children(created_at) VALUES(?)').run(new Date().toISOString()); return db.prepare('SELECT id, created_at AS createdAt FROM children ORDER BY id DESC LIMIT 1').get(); }),
+    removeChild: id => tx(() => { if (!db.prepare('DELETE FROM children WHERE id=?').run(id).changes) fail('not_found'); }),
+    create: (input, creator) => tx(() => {
+      const e = validateEvent(input, now()), payload = createHash('sha256').update(JSON.stringify(e)).digest('hex');
+      if (!db.prepare('SELECT 1 FROM children WHERE id=?').get(e.childId)) fail('not_found');
+      const prev = db.prepare('SELECT payload FROM requests WHERE id=?').get(e.id);
+      if (prev) { const result = get(e.id); if (prev.payload !== payload || !result) fail('conflict'); return result; }
+      overlap(e);
+      const recordedAt = new Date().toISOString();
+      db.prepare('INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(e.id, e.childId, e.type, e.startedAt, e.endedAt, JSON.stringify(e.details), e.notes, creator, recordedAt, recordedAt, 1);
+      db.prepare('INSERT INTO requests VALUES(?,?,?)').run(e.id, payload, e.childId);
+      return get(e.id);
+    }),
+    update: (id, revision, input) => tx(() => {
+      const prior = get(id); if (!prior) fail('not_found');
+      if (!Number.isSafeInteger(revision) || revision !== prior.revision) fail('stale_revision');
+      const e = validateEvent(input, now()); if (e.id !== id || e.childId !== prior.childId || e.type !== prior.type) fail('invalid_input');
+      overlap(e);
+      db.prepare('UPDATE events SET started_at=?,ended_at=?,details=?,notes=?,updated_at=?,revision=revision+1 WHERE id=?').run(e.startedAt, e.endedAt, JSON.stringify(e.details), e.notes, new Date().toISOString(), id);
+      return get(id);
+    }),
+    remove: (id, revision) => tx(() => { const prior = get(id); if (!prior) fail('not_found'); if (!Number.isSafeInteger(revision) || prior.revision !== revision) fail('stale_revision'); db.prepare('DELETE FROM events WHERE id=?').run(id); }),
+    active: id => db.prepare("SELECT * FROM events WHERE child_id=? AND ended_at IS NULL AND type IN ('sleep','breastfeeding') AND COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 ORDER BY started_at DESC,id DESC").all(id).map(row),
+    latest: id => ['breastfeeding', 'bottle', 'diaper', 'sleep', 'note'].map(type => row(db.prepare('SELECT * FROM events WHERE child_id=? AND type=? ORDER BY started_at DESC,id DESC LIMIT 1').get(id, type))).filter(Boolean),
+    sleepNeighbors: (id, from, to) => {
+      const a = instant(from), b = instant(to); if (a >= b) fail('invalid_input');
+      const before = row(db.prepare("SELECT * FROM events WHERE child_id=? AND type='sleep' AND started_at < ? ORDER BY started_at DESC,id DESC LIMIT 1").get(id, a));
+      const after = row(db.prepare("SELECT * FROM events WHERE child_id=? AND type='sleep' AND started_at >= ? ORDER BY started_at ASC,id ASC LIMIT 1").get(id, b));
+      return [before, after].filter(Boolean);
+    },
+    history: (id, from, to, cursor = null) => {
+      const a = instant(from), b = instant(to); if (a >= b) fail('invalid_input');
+      if (cursor && (!cursor.startedAt || !uuid.test(cursor.id ?? ''))) fail('invalid_input');
+      const at = cursor ? instant(cursor.startedAt) : '9999';
+      return db.prepare(`SELECT * FROM events WHERE child_id=? AND started_at < ? AND (started_at >= ? OR (type IN ('sleep','breastfeeding') AND COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 AND (ended_at IS NULL OR ended_at > ?))) AND (started_at < ? OR (started_at = ? AND id < ?)) ORDER BY started_at DESC,id DESC LIMIT 101`).all(id,b,a,a,at,at,cursor?.id ?? '').map(row);
+    },
+  };
+}

@@ -3,8 +3,8 @@
   "id": "baby-care",
   "name": "Baby Care",
   "version": "0.1.0",
-  "description": "Record infant care events together.",
   "entry": "index.js",
+  "style": "style.css",
   "icon": "baby",
   "menu": {
     "show": true,
@@ -33,5 +33,12 @@
     "api": {
       "prefix": "/api/extensions/baby-care"
     }
+  },
+  "settings": {
+    "entry": "settings.js",
+    "sections": [
+      "household"
+    ],
+    "labelKey": "title"
   }
 }

@@ -65,3 +65,37 @@ jobs:
           docker exec baby-care-sidecar-test node -e "const fs=require('node:fs'); const s=fs.readFileSync('/proc/self/status','utf8'); if(!/^CapEff:\\s+0+$/m.test(s)||!/^NoNewPrivs:\\s+1$/m.test(s)) process.exit(1)"
           curl -fsS http://127.0.0.1:13001/api/extensions/baby-care/health
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13001/api/extensions/baby-care/status)" = 401
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/baby-care-playwright
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Install host tools and reviewed browser dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman caddy
+          npm ci --prefix browser-tests --ignore-scripts --no-audit --no-fund
+          node browser-tests/node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Prepare disposable Yuvomi image
+        run: podman pull ghcr.io/ulsklyc/yuvomi@sha256:698c78a16162292212ee91895c246451cb3cb4241917a69aefe28092817d94d3
+      - name: Run isolated browser acceptance
+        run: bash deploy/qualify-mvp.sh --browser-tests
+      - name: Upload browser report, visual candidates and failure traces
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: baby-care-browser-report
+          path: |
+            browser-tests/playwright-report/
+            browser-tests/test-results/
+          if-no-files-found: warn
+          retention-days: 3

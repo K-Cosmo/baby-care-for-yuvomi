@@ -17,23 +17,28 @@ export function sessionCookie(header = '') {
   return null;
 }
 
-export async function authorize(header, yuvomiUrl, fetchImpl = fetch) {
+export async function identity(header, yuvomiUrl, fetchImpl = fetch) {
   const cookie = sessionCookie(header);
-  if (!cookie) return 401;
+  if (!cookie) return { status: 401 };
   try {
     const response = await fetchImpl(new URL('/api/v1/auth/me', yuvomiUrl), {
       headers: { cookie, accept: 'application/json' },
       redirect: 'manual',
       signal: AbortSignal.timeout(5000),
     });
-    if (response.status === 401 || response.status === 403) return response.status;
-    if (!response.ok) return 502;
+    if (response.status === 401 || response.status === 403) return { status: response.status };
+    if (!response.ok) return { status: 502 };
     const { user, permissions } = await response.json();
-    if (!user || !Number.isSafeInteger(user.id) || user.id <= 0) return 502;
-    if (user.access_scope !== 'family' || user.deactivated_at) return 403;
+    if (!user || !Number.isSafeInteger(user.id) || user.id <= 0) return { status: 502 };
+    if (user.access_scope !== 'family' || user.deactivated_at) return { status: 403 };
     const level = permissions?.modules?.[PERMISSION];
-    return level === 'read' || level === 'write' ? 200 : 403;
+    if (level !== 'read' && level !== 'write') return { status: 403 };
+    return { status: 200, userId: user.id, level, admin: permissions?.admin === true, cookie };
   } catch {
-    return 502;
+    return { status: 502 };
   }
+}
+
+export async function authorize(header, yuvomiUrl, fetchImpl = fetch) {
+  return (await identity(header, yuvomiUrl, fetchImpl)).status;
 }
