@@ -466,9 +466,10 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
   const lastDelete = history.getByRole('button', { name: 'Delete', exact: true }).last();
   await lastDelete.evaluate(node => node.scrollIntoView({ block: 'end' }));
   await expect.poll(async () => {
-    const button = await lastDelete.boundingBox(), nav = await page.locator('.nav-bottom').boundingBox();
+    const button = await lastDelete.boundingBox(), nav = await page.locator('.nav-bottom__items').boundingBox();
     return !!button && !!nav && button.y + button.height <= nav.y;
-  }, { message: 'the last event action can scroll above the Yuvomi mobile navigation' }).toBe(true);
+  }, { message: 'the last event action can scroll above the Yuvomi mobile navigation capsule' }).toBe(true);
+  await lastDelete.click({ trial: true });
 });
 
 test('statistics details in German dark theme show unknown duration and active sleep', async ({ page }, testInfo) => {
