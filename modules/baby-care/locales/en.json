@@ -111,5 +111,12 @@
   "weeklySleep": "Recorded sleep by day",
   "weeklyDiapers": "Diapers by day",
   "recordedSleep": "Recorded sleep",
-  "unknownPeriod": "Unknown period"
+  "unknownPeriod": "Unknown period",
+  "complementary_food": "Complementary food",
+  "foodName": "Food or meal",
+  "foodGrams": "Amount eaten (g, optional)",
+  "foodAmountUnknown": "Amount unknown",
+  "foodKnownTotal": "Known amount",
+  "foodUnknownCount": "Unknown amounts",
+  "weeklyFood": "Complementary food by day"
 }

@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summarize, orderedEvents, barPercentages } from '../../modules/baby-care/summary.js';
+import { summarize, orderedEvents, barPercentages, formatFoodAmount } from '../../modules/baby-care/summary.js';
+
+test('food amounts distinguish unknown and zero from positive sub-milligram values in DE and EN', () => {
+  for (const [locale, unknown, expected] of [
+    ['de-DE', 'Menge unbekannt', ['0 g', '< 0,001 g', '< 0,001 g', '< 0,001 g', '0,001 g', '0,5 g', '12,346 g', '35 g']],
+    ['en-US', 'Amount unknown', ['0 g', '< 0.001 g', '< 0.001 g', '< 0.001 g', '0.001 g', '0.5 g', '12.346 g', '35 g']],
+  ]) {
+    assert.equal(formatFoodAmount(undefined, locale, unknown), unknown);
+    assert.deepEqual([0, Number.MIN_VALUE, 0.0001, 0.000999, 0.001, 0.5, 12.3456, 35].map(value => formatFoodAmount(value, locale, unknown)), expected);
+  }
+});
 
 test('weekly chart scaling preserves stacked totals and zero values', () => {
   assert.deepEqual(barPercentages([[0, 0, 0], [1, 2, 1], [0, 2, 0]]), [[0, 0, 0], [25, 50, 25], [0, 50, 0]]);

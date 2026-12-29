@@ -7,6 +7,49 @@ import { DatabaseSync } from 'node:sqlite';
 
 const event = { id: '00000000-0000-4000-8000-000000000001', childId: 1, type: 'sleep', startedAt: '2026-03-29T00:30:00Z', endedAt: null, details: {}, notes: '' };
 const options = { now: () => Date.parse('2027-01-01T00:00:00Z') };
+test('small food quantities and aggregates remain unchanged through correction', () => {
+  const store = openStore(':memory:', options);
+  const first = { ...event, type: 'complementary_food', details: { food: 'Pear', grams: 0.0001 } };
+  const second = { ...first, id: '00000000-0000-4000-8000-000000000002', details: { food: 'Apple', grams: 0.0002 } };
+  const bounds = ['2026-03-29T00:00:00Z', '2026-03-30T00:00:00Z'];
+  try {
+    store.create(first, 1); store.create(second, 2);
+    assert.equal(store.statistics(bounds).days[0].complementaryFood.grams, 0.0001 + 0.0002);
+    const updated = store.update(first.id, 1, { ...first, notes: 'corrected' });
+    assert.equal(updated.details.grams, 0.0001);
+    assert.equal(store.history(1, ...bounds).find(item => item.id === first.id).details.grams, 0.0001);
+    assert.equal(store.statistics(bounds).days[0].complementaryFood.grams, 0.0001 + 0.0002);
+  } finally { store.close(); }
+});
+test('complementary food persists, distinguishes unknown from zero, and corrects statistics', () => {
+  const dir = mkdtempSync(join(process.cwd(), '.baby-store-'));
+  const path = join(dir, 'test.sqlite');
+  const food = { ...event, type: 'complementary_food', endedAt: null, details: { food: 'Pear' } };
+  const zero = { ...food, id: '00000000-0000-4000-8000-000000000002', details: { food: 'Carrot', grams: 0 } };
+  const bounds = ['2026-03-28T23:00:00Z', '2026-03-29T22:00:00Z'];
+  let a, b;
+  try {
+    a = openStore(path, options);
+    for (const details of [{}, { food: '  ' }, { food: 'x'.repeat(201) }, { food: 'Pear', grams: null }, { food: 'Pear', grams: -1 }, { food: 'Pear', grams: 2001 }, { food: 'Pear', extra: 1 }]) assert.throws(() => a.create({ ...food, details }, 1), { code: 'invalid_input' });
+    a.create(food, 1); a.create(zero, 2); a.close(); a = openStore(path, options); b = openStore(path, options);
+    assert.deepEqual(b.statistics(bounds).days[0].complementaryFood, { count: 2, grams: 0, unknownAmount: 1 });
+    assert.equal(b.latest(1).find(item => item.type === 'complementary_food').details.grams, 0);
+    assert.equal(b.history(1, ...bounds).length, 2);
+    const previous = { ...food, id: '00000000-0000-4000-8000-000000000003', startedAt: '2026-03-28T22:30:00Z', details: { food: 'Banana', grams: 25 } };
+    a.create(previous, 1);
+    const bottle = { ...food, id: '00000000-0000-4000-8000-000000000004', type: 'bottle', startedAt: '2026-03-29T00:10:00Z', details: { ml: 80 } };
+    a.create(bottle, 1);
+    const week = b.statistics(['2026-03-27T23:00:00Z', ...bounds]);
+    assert.deepEqual(week.days.map(day => day.complementaryFood), [{ count: 1, grams: 25, unknownAmount: 0 }, { count: 2, grams: 0, unknownAmount: 1 }]);
+    assert.deepEqual(week.days[1].bottle, { count: 1, ml: 80 });
+    assert.equal(week.latestMealAt, '2026-03-29T00:30:00.000Z');
+    b.update(food.id, 1, { ...food, details: { food: 'Pear puree', grams: 12.5 } });
+    assert.throws(() => a.remove(food.id, 1), { code: 'stale_revision' });
+    assert.deepEqual(a.statistics(bounds).days[0].complementaryFood, { count: 2, grams: 12.5, unknownAmount: 0 });
+    a.remove(zero.id, 1); b.remove(food.id, 2); a.remove(previous.id, 1);
+    assert.deepEqual(a.statistics(bounds).days[0].complementaryFood, { count: 0, grams: 0, unknownAmount: 0 });
+  } finally { a?.close(); b?.close(); rmSync(dir, { recursive: true, force: true }); }
+});
 test('migrations, retry, revisions and active timer survive restart', () => {
   const dir = mkdtempSync(join(process.cwd(), '.baby-store-'));
   try {

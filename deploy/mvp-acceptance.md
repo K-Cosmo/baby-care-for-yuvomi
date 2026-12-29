@@ -39,6 +39,8 @@ Leave the terminal open during the checks. Enter `restart` to restart the sideca
 
 Record PASS/FAIL/INCONCLUSIVE for each check, the candidate hash and versions; do not record cookies, tokens, notes or personal data. This browser walkthrough does not qualify network egress or paired-display UI. No production deployment is implied.
 
+FOOD-0001 acceptance: capture complementary food with an unknown amount and with explicit 0 g, correct and delete an entry, and verify shared history and day/week statistics. Review the separate gram chart and the generated `food-*` screenshot candidates at narrow and desktop widths, including DE/dark. Use the same consolidated browser command below; screenshots are candidates for human review, not approved pixel baselines.
+
 For the consolidated STAT-0001 browser suite, run the established host command with the already reviewed local Playwright and Chromium installation:
 
 ```sh

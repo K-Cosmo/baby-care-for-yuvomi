@@ -8,7 +8,7 @@ export function statistics(db, boundaries, asOf) {
   const days = times.slice(0, -1).map((from, i) => ({
     from: new Date(from).toISOString(), to: new Date(times[i + 1]).toISOString(),
     breastfeeding: { count: 0, sides: { left: 0, right: 0, both: 0, unknown: 0 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 },
-    bottle: { count: 0, ml: 0 }, diapers: { total: 0, wet: 0, stool: 0, both: 0 },
+    bottle: { count: 0, ml: 0 }, complementaryFood: { count: 0, grams: 0, unknownAmount: 0 }, diapers: { total: 0, wet: 0, stool: 0, both: 0 },
     sleep: { completedMs: 0, ongoingMs: 0, timeline: { complete: true, segments: [] } },
   }));
   // Each stream arrives in start order. Union intervals once even if stored data overlap.
@@ -19,19 +19,21 @@ export function statistics(db, boundaries, asOf) {
   const child = db.prepare('SELECT id FROM children ORDER BY id LIMIT 1').get();
   if (!child) throw Object.assign(new Error('not_found'), { code: 'not_found' });
   const from = new Date(times[0]).toISOString(), to = new Date(times.at(-1)).toISOString();
-  const rows = db.prepare(`SELECT type,started_at,ended_at,details FROM events WHERE child_id=? AND type IN ('breastfeeding','bottle','diaper','sleep') AND started_at<? AND (started_at>=? OR (type IN ('sleep','breastfeeding') AND COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 AND (ended_at IS NULL OR ended_at>?))) ORDER BY started_at,id`).iterate(child.id, to, from, from);
+  const rows = db.prepare(`SELECT type,started_at,ended_at,details FROM events WHERE child_id=? AND type IN ('breastfeeding','bottle','complementary_food','diaper','sleep') AND started_at<? AND (started_at>=? OR (type IN ('sleep','breastfeeding') AND COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 AND (ended_at IS NULL OR ended_at>?))) ORDER BY started_at,id`).iterate(child.id, to, from, from);
   for (const row of rows) {
     const start = Date.parse(row.started_at), end = row.ended_at ? Date.parse(row.ended_at) : asOf;
     const details = JSON.parse(row.details);
     if (!Number.isFinite(start) || !Number.isFinite(end) || (row.ended_at && end < start) || !details || typeof details !== 'object' || Array.isArray(details) ||
         (row.type === 'breastfeeding' && !['left', 'right', 'both', 'unknown'].includes(details.side)) ||
         (row.type === 'bottle' && (!Number.isFinite(details.ml) || details.ml < 0 || details.ml > 2000)) ||
+        (row.type === 'complementary_food' && (typeof details.food !== 'string' || !details.food.trim() || details.food.length > 200 || ('grams' in details && (!Number.isFinite(details.grams) || details.grams < 0 || details.grams > 2000)))) ||
         (row.type === 'diaper' && !['wet', 'stool', 'both'].includes(details.kind))) throw Error('Invalid stored event');
     for (let i = 0; i < days.length; i++) {
       const day = days[i], a = times[i], b = times[i + 1];
       if (start >= a && start < b) {
         if (row.type === 'breastfeeding') { day.breastfeeding.count++; day.breastfeeding.sides[details.side]++; if (details.durationUnknown) day.breastfeeding.unknownDuration++; }
         if (row.type === 'bottle') { day.bottle.count++; day.bottle.ml += details.ml; }
+        if (row.type === 'complementary_food') { day.complementaryFood.count++; if ('grams' in details) day.complementaryFood.grams += details.grams; else day.complementaryFood.unknownAmount++; }
         if (row.type === 'diaper') { day.diapers.total++; day.diapers[details.kind]++; }
       }
       if ((row.type === 'sleep' || row.type === 'breastfeeding') && !details.durationUnknown) {
@@ -72,7 +74,7 @@ export function statistics(db, boundaries, asOf) {
       if (segments.length > 500) days[i].sleep.timeline = { complete: false, segments: [] };
     }
   }
-  const latest = type => db.prepare(`SELECT started_at FROM events WHERE child_id=? AND type IN (${type === 'meal' ? "'breastfeeding','bottle'" : "'diaper'"}) ORDER BY started_at DESC,id DESC LIMIT 1`).get(child.id)?.started_at ?? null;
+  const latest = type => db.prepare(`SELECT started_at FROM events WHERE child_id=? AND type IN (${type === 'meal' ? "'breastfeeding','bottle','complementary_food'" : "'diaper'"}) ORDER BY started_at DESC,id DESC LIMIT 1`).get(child.id)?.started_at ?? null;
   const lastSleepEndAt = db.prepare("SELECT ended_at FROM events WHERE child_id=? AND type='sleep' AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1").get(child.id)?.ended_at ?? null;
   const activeSleep = !!db.prepare("SELECT 1 FROM events WHERE child_id=? AND type='sleep' AND ended_at IS NULL LIMIT 1").get(child.id);
   return { asOf: new Date(asOf).toISOString(), days, latestMealAt: latest('meal'), latestDiaperAt: latest('diaper'), lastSleepEndAt, activeSleep };

@@ -11,6 +11,13 @@ export function barPercentages(rows) {
   return rows.map(row => row.map(value => max ? value * 100 / max : 0));
 }
 
+export function formatFoodAmount(value, locale, unknownLabel) {
+  if (value === undefined) return unknownLabel;
+  if (!Number.isFinite(value) || value < 0) throw Error('invalid_amount');
+  const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
+  return value > 0 && value < 0.001 ? `< ${format.format(0.001)} g` : `${format.format(value)} g`;
+}
+
 export function summarize(events, from, to) {
   const result = { breastfeeding: 0, bottle: 0, volume: 0, wet: 0, stool: 0, both: 0, sleepMinutes: 0 };
   const start = Date.parse(from), end = Date.parse(to);

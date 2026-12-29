@@ -181,6 +181,138 @@ test('breastfeeding modes and editing retain their recorded state', async ({ pag
   await expect(active).toHaveCount(0);
 });
 
+test('complementary food capture, shared corrections and separate statistics', async ({ browser }, testInfo) => {
+  const english = await browser.newContext({ locale: 'de-DE', timezoneId: 'Europe/Berlin' });
+  try {
+  const page = await english.newPage();
+  await useSession(page, admin, 'en', 'light', 'en-US');
+  const englishLocales = await page.evaluate(async () => { const i18n = await import('/i18n.js'); return { browser: navigator.language, app: i18n.getLocale(), numbers: i18n.getFormatLocale() }; });
+  expect(englishLocales).toEqual({ browser: 'de-DE', app: 'en', numbers: 'de-DE' });
+  const overview = await tab(page, 'Overview');
+  await page.setViewportSize({ width: 320, height: 900 });
+  await testInfo.attach('food-overview-actions-320-en-light', { body: await overview.locator('.baby-care__actions').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  let form = await capture(page, 'Overview', 'Complementary food');
+  await form.getByLabel('Food or meal').fill('Pear puree');
+  await form.getByLabel('Notes (optional)').fill('synthetic food');
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await testInfo.attach(`food-capture-${width}-en-light`, { body: await form.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  }
+  await save(form);
+  let card = await eventCard(page, 'synthetic food');
+  await expect(card).toContainText('Amount unknown');
+  await page.setViewportSize({ width: 320, height: 900 });
+  await testInfo.attach('food-history-unknown-320-en-light', { body: await card.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  const unknownNutrition = await tab(page, 'Nutrition');
+  await expect(unknownNutrition.locator('.baby-care__statistics')).toContainText('Unknown amounts: 1');
+  await page.setViewportSize({ width: 390, height: 900 });
+  await testInfo.attach('food-day-unknown-390-en-light', { body: await unknownNutrition.locator('.baby-care__statistics-summary').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  card = await eventCard(page, 'synthetic food');
+  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  form = page.locator('.baby-care__capture');
+  await form.getByLabel('Amount eaten (g, optional)').fill('0');
+  await page.setViewportSize({ width: 768, height: 900 });
+  await testInfo.attach('food-edit-zero-768-en-light', { body: await form.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  await save(form);
+  card = await eventCard(page, 'synthetic food'); await expect(card).toContainText('0 g');
+  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  form = page.locator('.baby-care__capture');
+  await form.getByLabel('Amount eaten (g, optional)').fill('0.0001');
+  await save(form);
+  card = await eventCard(page, 'synthetic food'); await expect(card).toContainText('< 0.001 g');
+  await page.setViewportSize({ width: 320, height: 900 });
+  await testInfo.attach('food-small-history-320-en-light', { body: await card.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  form = page.locator('.baby-care__capture');
+  await expect(form.getByLabel('Amount eaten (g, optional)')).toHaveValue('0.0001');
+  await form.getByLabel('Notes (optional)').fill('synthetic food corrected');
+  await testInfo.attach('food-small-edit-320-en-light', { body: await form.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  await save(form);
+  const latestFood = (await (await page.request.get(prefix + '/events/latest')).json()).events.find(item => item.type === 'complementary_food');
+  expect(latestFood.details.grams).toBe(0.0001);
+  const smallOverview = await tab(page, 'Overview');
+  await expect(smallOverview.locator('.baby-care__tile.baby-care__complementary_food')).toContainText('< 0.001 g');
+  await testInfo.attach('food-small-latest-320-en-light', { body: await smallOverview.locator('.baby-care__tile.baby-care__complementary_food').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  const smallNutrition = await tab(page, 'Nutrition');
+  await expect(smallNutrition.locator('.baby-care__statistics')).toContainText('Known amount: < 0.001 g');
+  await testInfo.attach('food-small-day-320-en-light', { body: await smallNutrition.locator('.baby-care__statistics-summary').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  await smallNutrition.getByRole('button', { name: 'Week', exact: true }).click();
+  const smallChart = smallNutrition.locator('.baby-care__week-comparison').filter({ hasText: 'Complementary food by day' });
+  await expect(smallChart.locator('li').filter({ hasText: '< 0.001 g' })).toHaveCount(1);
+  await testInfo.attach('food-small-week-320-en-light', { body: await smallChart.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  const german = await browser.newContext({ locale: 'en-US', timezoneId: 'Europe/Berlin' });
+  try {
+    const shared = await german.newPage(); await useSession(shared, member, 'de', 'dark', 'de-DE');
+    const germanLocales = await shared.evaluate(async () => { const i18n = await import('/i18n.js'); return { browser: navigator.language, app: i18n.getLocale() }; });
+    expect(germanLocales).toEqual({ browser: 'en-US', app: 'de' });
+    await shared.setViewportSize({ width: 390, height: 900 });
+    const panel = await tab(shared, 'Tagesverlauf');
+    const tinyCard = panel.locator('article').filter({ hasText: 'synthetic food corrected' });
+    await expect(tinyCard).toHaveCount(1); await expect(tinyCard).toBeVisible(); await expect(tinyCard).toContainText('< 0,001 g');
+    await testInfo.attach('food-small-history-390-de-dark', { body: await tinyCard.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+    const germanOverview = await tab(shared, 'Übersicht');
+    await expect(germanOverview.locator('.baby-care__tile.baby-care__complementary_food')).toContainText('< 0,001 g');
+    await testInfo.attach('food-small-latest-390-de-dark', { body: await germanOverview.locator('.baby-care__tile.baby-care__complementary_food').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+    const germanNutrition = await tab(shared, 'Ernährung');
+    await expect(germanNutrition.locator('.baby-care__statistics')).toContainText('Bekannte Menge: < 0,001 g');
+    await testInfo.attach('food-small-day-390-de-dark', { body: await germanNutrition.locator('.baby-care__statistics-summary').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+    await germanNutrition.getByRole('button', { name: 'Woche', exact: true }).click();
+    const germanChart = germanNutrition.locator('.baby-care__week-comparison').filter({ hasText: 'Beikost pro Tag' });
+    await expect(germanChart.locator('li').filter({ hasText: '< 0,001 g' })).toHaveCount(1);
+    await testInfo.attach('food-small-week-390-de-dark', { body: await germanChart.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  } finally { await german.close(); }
+  card = await eventCard(page, 'synthetic food corrected');
+  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  form = page.locator('.baby-care__capture');
+  await form.getByLabel('Amount eaten (g, optional)').fill('0');
+  await save(form);
+  form = await capture(page, 'Nutrition', 'Complementary food');
+  await form.getByLabel('Food or meal').fill('Carrot');
+  await form.getByLabel('Amount eaten (g, optional)').fill('35');
+  await save(form);
+  const second = await browser.newContext({ locale: 'en-US', timezoneId: 'Europe/Berlin' });
+  try {
+    const shared = await second.newPage(); await useSession(shared, member, 'de', 'dark');
+    const sharedHistory = await tab(shared, 'Tagesverlauf');
+    const sharedCard = sharedHistory.locator('article').filter({ hasText: 'synthetic food' });
+    await expect(sharedCard).toHaveCount(1);
+    await expect(sharedCard).toBeVisible();
+    await expect(sharedCard).toContainText('0 g');
+    await shared.setViewportSize({ width: 390, height: 900 });
+    await testInfo.attach('food-history-zero-390-de-dark', { body: await sharedCard.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+    const sharedNutrition = await tab(shared, 'Ernährung');
+    await testInfo.attach('food-nutrition-actions-390-de-dark', { body: await sharedNutrition.locator('.baby-care__actions').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+    const sharedForm = await capture(shared, 'Ernährung', 'Beikost');
+    await testInfo.attach('food-capture-390-de-dark', { body: await sharedForm.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  } finally { await second.close(); }
+  const nutrition = await tab(page, 'Nutrition');
+  await expect(nutrition.locator('.baby-care__statistics')).toContainText('Complementary food: 2');
+  await expect(nutrition.locator('.baby-care__statistics')).toContainText('Known amount: 35 g');
+  await expect(nutrition.locator('.baby-care__statistics')).toContainText('Unknown amounts: 0');
+  await expect(nutrition.locator('.baby-care__statistics')).toContainText('Bottle volume consumed: 0 ml');
+  for (const width of [320, 768]) {
+    await page.setViewportSize({ width, height: 900 });
+    await testInfo.attach(`food-day-known-${width}-en-light`, { body: await nutrition.locator('.baby-care__statistics-summary').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  }
+  await nutrition.getByRole('button', { name: 'Week', exact: true }).click();
+  const foodChart = nutrition.locator('.baby-care__week-comparison').filter({ hasText: 'Complementary food by day' });
+  await expect(foodChart).toContainText('35 g');
+  await expect(foodChart).not.toContainText('ml');
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await testInfo.attach(`food-week-known-${width}-en-light`, { body: await foodChart.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  }
+  await tab(page, historyTabName);
+  await page.getByLabel('Category').selectOption('complementary_food');
+  card = await eventCard(page, 'synthetic food');
+  page.once('dialog', dialog => dialog.accept());
+  await card.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(card).toHaveCount(0);
+  await tab(page, 'Nutrition');
+  await expect(page.getByRole('tabpanel', { name: 'Nutrition' }).locator('.baby-care__statistics')).toContainText('Complementary food: 1');
+  } finally { await english.close(); }
+});
+
 test('bottle, diapers, totals, correction, deletion and chronological filter', async ({ page }) => {
   await useSession(page, admin);
   let form = await capture(page, 'Nutrition', 'Bottle');
@@ -356,11 +488,11 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
   await expect(nutritionStats).toContainText('90 ml');
   await expect(nutritionStats).toContainText('Duration unknown: 1');
   await nutrition.getByRole('button', { name: 'Week', exact: true }).click();
-  await expect(nutritionStats.locator('li')).toHaveCount(7);
+  await expect(nutritionStats.locator('.baby-care__week-comparison').first().locator('li')).toHaveCount(7);
   await expect(nutritionStats).toContainText('585 ml');
-  await expect(nutritionStats.locator('.baby-care__week-comparison')).toContainText('135 ml');
-  await expect(nutritionStats.locator('.baby-care__week-chart')).toHaveAttribute('aria-hidden', 'true');
-  const bottleHeights = await nutritionStats.locator('.baby-care__week-bar--nutrition').evaluateAll(nodes => nodes.map(node => parseFloat(node.style.height)));
+  await expect(nutritionStats.locator('.baby-care__week-comparison').first()).toContainText('135 ml');
+  await expect(nutritionStats.locator('.baby-care__week-chart').first()).toHaveAttribute('aria-hidden', 'true');
+  const bottleHeights = await nutritionStats.locator('.baby-care__week-chart').first().locator('.baby-care__week-bar--nutrition').evaluateAll(nodes => nodes.map(node => parseFloat(node.style.height)));
   expect(new Set(bottleHeights).size).toBeGreaterThan(3);
   const diapers = await tab(page, 'Diapers');
   await expect(diapers.locator('.baby-care__statistics')).toContainText('Total: 9');
@@ -411,7 +543,7 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
       }
       if (width <= 390) {
         await panel.getByRole('button', { name: 'Week', exact: true }).click();
-        await assertWeekGeometry(stats.locator('.baby-care__week-chart'));
+        for (const chart of await stats.locator('.baby-care__week-chart').all()) await assertWeekGeometry(chart);
         if (mode === 'Day') await selected.click();
       }
       await target.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
@@ -421,7 +553,7 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
       }, { message: 'the full statistics region is visible above the mobile navigation' }).toBe(true);
       await testInfo.attach(`statistics-detail-${name.toLowerCase()}-${mode.toLowerCase()}-${width}-en-light`, { body: await target.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
       if (mode === 'Week') {
-        const chart = stats.locator('.baby-care__week-comparison');
+        const chart = stats.locator('.baby-care__week-comparison').first();
         await chart.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
         await expect.poll(async () => {
           const box = await chart.boundingBox(), nav = width < 1024 ? await page.locator('.nav-bottom').boundingBox() : null;

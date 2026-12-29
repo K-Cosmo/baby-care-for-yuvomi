@@ -20,7 +20,7 @@ export function validateEvent(input, now = Date.now()) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('invalid_input');
   if (Object.keys(input).some(k => !['id', 'childId', 'type', 'startedAt', 'endedAt', 'details', 'notes'].includes(k))) fail('invalid_input');
   const { id, childId, type, details } = input;
-  if (typeof id !== 'string' || !uuid.test(id) || !Number.isSafeInteger(childId) || childId < 1 || !['breastfeeding', 'bottle', 'diaper', 'sleep', 'note'].includes(type)) fail('invalid_input');
+  if (typeof id !== 'string' || !uuid.test(id) || !Number.isSafeInteger(childId) || childId < 1 || !['breastfeeding', 'bottle', 'complementary_food', 'diaper', 'sleep', 'note'].includes(type)) fail('invalid_input');
   const startedAt = instant(input.startedAt);
   const endedAt = input.endedAt == null ? null : instant(input.endedAt);
   if (Date.parse(startedAt) > now || (endedAt && Date.parse(endedAt) > now)) fail('invalid_input');
@@ -30,6 +30,7 @@ export function validateEvent(input, now = Date.now()) {
   const keys = Object.keys(details);
   if (type === 'breastfeeding' && (keys.some(k => !['side', 'durationUnknown'].includes(k)) || !['left', 'right', 'both', 'unknown'].includes(details.side) || ('durationUnknown' in details && (details.durationUnknown !== true || endedAt !== null)))) fail('invalid_input');
   if (type === 'bottle' && (keys.some(k => !['ml', 'milkType'].includes(k)) || !Number.isFinite(details.ml) || details.ml < 0 || details.ml > 2000 || (details.milkType != null && !['breastmilk', 'formula', 'mixed', 'other'].includes(details.milkType)))) fail('invalid_input');
+  if (type === 'complementary_food' && (keys.some(k => !['food', 'grams'].includes(k)) || typeof details.food !== 'string' || !details.food.trim() || details.food.length > 200 || ('grams' in details && (!Number.isFinite(details.grams) || details.grams < 0 || details.grams > 2000)))) fail('invalid_input');
   if (type === 'diaper' && (keys.length !== 1 || !['wet', 'stool', 'both'].includes(details.kind))) fail('invalid_input');
   if (['sleep', 'note'].includes(type) && keys.length) fail('invalid_input');
   const notes = input.notes ?? '';
@@ -112,7 +113,7 @@ export function openStore(path, { now = Date.now } = {}) {
     }),
     remove: (id, revision) => tx(() => { const prior = get(id); if (!prior) fail('not_found'); if (!Number.isSafeInteger(revision) || prior.revision !== revision) fail('stale_revision'); db.prepare('DELETE FROM events WHERE id=?').run(id); }),
     active: id => db.prepare("SELECT * FROM events WHERE child_id=? AND ended_at IS NULL AND type IN ('sleep','breastfeeding') AND COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 ORDER BY started_at DESC,id DESC").all(id).map(row),
-    latest: id => ['breastfeeding', 'bottle', 'diaper', 'sleep', 'note'].map(type => row(db.prepare('SELECT * FROM events WHERE child_id=? AND type=? ORDER BY started_at DESC,id DESC LIMIT 1').get(id, type))).filter(Boolean),
+    latest: id => ['breastfeeding', 'bottle', 'complementary_food', 'diaper', 'sleep', 'note'].map(type => row(db.prepare('SELECT * FROM events WHERE child_id=? AND type=? ORDER BY started_at DESC,id DESC LIMIT 1').get(id, type))).filter(Boolean),
     sleepNeighbors: (id, from, to) => {
       const a = instant(from), b = instant(to); if (a >= b) fail('invalid_input');
       const before = row(db.prepare("SELECT * FROM events WHERE child_id=? AND type='sleep' AND started_at < ? ORDER BY started_at DESC,id DESC LIMIT 1").get(id, a));

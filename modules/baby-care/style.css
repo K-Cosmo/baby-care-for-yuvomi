@@ -38,7 +38,7 @@
 .baby-care__tile { display: grid; align-content: start; gap: var(--bc-space-2); padding: var(--bc-space-4); border-inline-start: .25rem solid var(--color-accent); overflow-wrap: anywhere; }
 .baby-care__tile p { color: var(--color-text-secondary); }
 .baby-care__sleep { border-inline-start-color: var(--color-info); }
-.baby-care__breastfeeding, .baby-care__bottle { border-inline-start-color: var(--color-success); }
+.baby-care__breastfeeding, .baby-care__bottle, .baby-care__complementary_food { border-inline-start-color: var(--color-success); }
 .baby-care__diaper { border-inline-start-color: var(--color-warning); }
 .baby-care__event {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--bc-space-3); margin-block: var(--bc-space-2);

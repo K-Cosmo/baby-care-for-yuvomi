@@ -111,5 +111,12 @@
   "weeklySleep": "Dokumentierter Schlaf im Wochenverlauf",
   "weeklyDiapers": "Windeln im Wochenverlauf",
   "recordedSleep": "Dokumentierter Schlaf",
-  "unknownPeriod": "Unbekannter Zeitraum"
+  "unknownPeriod": "Unbekannter Zeitraum",
+  "complementary_food": "Beikost",
+  "foodName": "Lebensmittel oder Mahlzeit",
+  "foodGrams": "Verzehrte Menge (g, optional)",
+  "foodAmountUnknown": "Menge unbekannt",
+  "foodKnownTotal": "Bekannte Menge",
+  "foodUnknownCount": "Unbekannte Mengen",
+  "weeklyFood": "Beikost pro Tag"
 }

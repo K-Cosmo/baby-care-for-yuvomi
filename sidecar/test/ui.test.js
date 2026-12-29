@@ -37,7 +37,7 @@ test('weekly charts retain exact text values and separate stacked diaper categor
     if (path.includes('/statistics?')) {
       const bounds = new URL(path, 'https://test.example').searchParams.getAll('boundary');
       return Response.json({ asOf: '2020-03-28T12:00:00Z', activeSleep: false, latestMealAt: '2020-03-28T10:45:00Z', latestDiaperAt: null, lastSleepEndAt: null,
-        days: bounds.slice(1).map((to, i) => ({ from: bounds[i], to, breastfeeding: { count: 0, sides: { left: 0, right: 0, both: 0, unknown: 0 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 }, bottle: { count: 1, ml: (i + 1) * 10 }, diapers: { total: i + 2, wet: i + 1, stool: 0, both: 1 }, sleep: { completedMs: i * 60000, ongoingMs: 0, timeline: { complete: true, segments: [] } } })) });
+        days: bounds.slice(1).map((to, i) => ({ from: bounds[i], to, breastfeeding: { count: 0, sides: { left: 0, right: 0, both: 0, unknown: 0 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 }, bottle: { count: 1, ml: (i + 1) * 10 }, complementaryFood: { count: 1, grams: 0.0001, unknownAmount: 0 }, diapers: { total: i + 2, wet: i + 1, stool: 0, both: 1 }, sleep: { completedMs: i * 60000, ongoingMs: 0, timeline: { complete: true, segments: [] } } })) });
     }
     return Response.json({ events: [], next: null, sleepNeighbors: [] });
   };
@@ -55,6 +55,9 @@ test('weekly charts retain exact text values and separate stacked diaper categor
     assert.ok(chart); assert.match(chart.textContent, /70 ml/);
     assert.equal(all(chart).filter(node => node.tag === 'li').length, 7);
     assert.equal(all(chart).find(node => node.className === 'baby-care__week-chart').getAttribute('aria-hidden'), 'true');
+    const foodChart = all(panel('nutrition')).filter(node => node.className === 'baby-care__week-comparison')[1];
+    assert.match(foodChart.textContent, /< 0\.001 g/);
+    assert.match(all(panel('nutrition')).find(node => node.className === 'baby-care__statistics-summary').textContent, /< 0\.001 g/);
     await find(node => node.id === 'baby-tab-diapers').fire('click');
     await new Promise(resolve => setImmediate(resolve));
     chart = all(panel('diapers')).find(node => node.className === 'baby-care__week-comparison');
@@ -120,7 +123,7 @@ test('statistics discard responses after a tab change and show errors instead of
       if (fail) return Response.json({ error: 'unavailable' }, { status: 503 });
       const bounds = new URL(path, 'https://test.example').searchParams.getAll('boundary');
       const response = value => Response.json({ asOf: new Date().toISOString(), activeSleep: false, latestMealAt: null, latestDiaperAt: null, lastSleepEndAt: null,
-        days: bounds.slice(1).map((to, i) => ({ from: bounds[i], to, breastfeeding: { count: value, sides: { left: 0, right: 0, both: 0, unknown: 0 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 }, bottle: { count: 0, ml: 0 }, diapers: { total: 0, wet: 0, stool: 0, both: 0 }, sleep: { completedMs: 0, ongoingMs: 0, timeline: { complete: true, segments: [] } } })) });
+        days: bounds.slice(1).map((to, i) => ({ from: bounds[i], to, breastfeeding: { count: value, sides: { left: 0, right: 0, both: 0, unknown: 0 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 }, bottle: { count: 0, ml: 0 }, complementaryFood: { count: 0, grams: 0, unknownAmount: 0 }, diapers: { total: 0, wet: 0, stool: 0, both: 0 }, sleep: { completedMs: 0, ongoingMs: 0, timeline: { complete: true, segments: [] } } })) });
       if (delay) return new Promise(resolve => { release = () => resolve(response(999)); });
       return response(2);
     }
