@@ -5,6 +5,12 @@ export function orderedEvents(events) {
   return [...unique.values()].sort((a, b) => a.startedAt === b.startedAt ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : (a.startedAt < b.startedAt ? 1 : -1));
 }
 
+// Every segment shares the same zero-based scale, including stacked categories.
+export function barPercentages(rows) {
+  const max = Math.max(0, ...rows.map(row => row.reduce((sum, value) => sum + value, 0)));
+  return rows.map(row => row.map(value => max ? value * 100 / max : 0));
+}
+
 export function summarize(events, from, to) {
   const result = { breastfeeding: 0, bottle: 0, volume: 0, wet: 0, stool: 0, both: 0, sleepMinutes: 0 };
   const start = Date.parse(from), end = Date.parse(to);

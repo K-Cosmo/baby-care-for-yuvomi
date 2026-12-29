@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summarize, orderedEvents } from '../../modules/baby-care/summary.js';
+import { summarize, orderedEvents, barPercentages } from '../../modules/baby-care/summary.js';
+
+test('weekly chart scaling preserves stacked totals and zero values', () => {
+  assert.deepEqual(barPercentages([[0, 0, 0], [1, 2, 1], [0, 2, 0]]), [[0, 0, 0], [25, 50, 25], [0, 50, 0]]);
+  assert.deepEqual(barPercentages([[0], [0]]), [[0], [0]]);
+});
 
 test('today totals use recorded point events and clip completed sleep to local-day instants', () => {
   const from = '2026-03-28T23:00:00Z', to = '2026-03-29T22:00:00Z';
