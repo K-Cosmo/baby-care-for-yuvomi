@@ -65,16 +65,50 @@ async function resetChild() {
   if (current.child) expect((await admin.delete(prefix + '/child', { headers, data: { childId: current.child.id } })).status()).toBe(200);
   expect((await admin.post(prefix + '/child', { headers, data: {} })).status()).toBe(201);
 }
-async function useSession(page, api, locale = 'en', theme = 'light') {
+async function useSession(page, api, locale = 'en', theme = 'light', numberLocale = null) {
   const cookies = (await api.storageState()).cookies;
   await page.context().addCookies(cookies.filter(cookie => cookie.name === 'yuvomi.sid'));
-  await page.addInitScript(({ locale, theme }) => { localStorage.setItem('yuvomi-locale', locale); localStorage.setItem('yuvomi-theme', theme); }, { locale, theme });
+  await page.addInitScript(({ locale, theme, numberLocale }) => { localStorage.setItem('yuvomi-locale', locale); localStorage.setItem('yuvomi-theme', theme); if (numberLocale) localStorage.setItem('yuvomi-number-locale', numberLocale); }, { locale, theme, numberLocale });
   await page.clock.install({ time: new Date('2020-03-28T12:00:00Z') });
   await page.goto('/m/baby-care');
   await expect(page.getByRole('tab', { name: locale === 'de' ? 'Übersicht' : 'Overview' })).toBeVisible();
   await expect(page.locator('.baby-care__status')).toHaveText(locale === 'de' ? 'Aktualisiert' : 'Up to date');
 }
 async function tab(page, name) { await page.getByRole('tab', { name, exact: true }).click(); return page.getByRole('tabpanel', { name, exact: true }); }
+async function assertWeekGeometry(chart) {
+  await expect(chart.locator('.baby-care__week-stack')).toHaveCount(7);
+  const problems = await chart.locator('.baby-care__week-stack').evaluateAll(stacks => stacks.flatMap((stack, index) => {
+    const box = stack.getBoundingClientRect();
+    const bars = [...stack.querySelectorAll('.baby-care__week-bar')].map(node => ({ box: node.getBoundingClientRect(), percent: parseFloat(node.style.height) }));
+    const errors = [];
+    let bottom = box.bottom - parseFloat(getComputedStyle(stack).borderBottomWidth);
+    for (const bar of bars) {
+      if (bar.percent === 0 && bar.box.height > 0.1) errors.push(`column ${index}: zero has height`);
+      if (Math.abs(bar.box.bottom - bottom) > 1) errors.push(`column ${index}: gap or wrong baseline`);
+      bottom = bar.box.top;
+    }
+    return errors;
+  }));
+  expect(problems).toEqual([]);
+}
+async function assertTimelineGeometry(axis, singleLine) {
+  await expect(axis).toBeVisible();
+  const problems = await axis.evaluate((node, singleLine) => {
+    const bounds = node.getBoundingClientRect(), ticks = [...node.querySelectorAll('span')].filter(tick => getComputedStyle(tick).display !== 'none');
+    const errors = [];
+    for (const tick of ticks) {
+      const box = tick.getBoundingClientRect();
+      if (box.left < bounds.left - 1 || box.right > bounds.right + 1 || tick.scrollWidth > tick.clientWidth + 1) errors.push('tick outside axis or clipped');
+      if (singleLine) {
+        const range = document.createRange(); range.selectNodeContents(tick);
+        if (range.getClientRects().length !== 1) errors.push('tick wraps');
+      }
+    }
+    for (let i = 1; i < ticks.length; i++) if (ticks[i - 1].getBoundingClientRect().right > ticks[i].getBoundingClientRect().left + 1) errors.push('ticks overlap');
+    return errors;
+  }, singleLine);
+  expect(problems).toEqual([]);
+}
 async function capture(page, category, action) {
   const panel = await tab(page, category);
   await panel.getByRole('button', { name: action, exact: true }).click();
@@ -260,9 +294,9 @@ test('administrator removes and recreates child data in Yuvomi settings', async 
 
 test('responsive layouts, keyboard selection, localization and themes', async ({ browser }) => {
   for (const [locale, theme, overview, nutrition] of [['en', 'light', 'Overview', 'Nutrition'], ['de', 'dark', 'Übersicht', 'Ernährung']]) {
-    const context = await browser.newContext({ locale: locale === 'de' ? 'de-DE' : 'en-US', timezoneId: 'Europe/Berlin' });
+    const context = await browser.newContext({ locale: locale === 'de' ? 'en-US' : 'de-DE', timezoneId: 'Europe/Berlin' });
     try {
-      const page = await context.newPage(); await useSession(page, admin, locale, theme);
+      const page = await context.newPage(); await useSession(page, admin, locale, theme, locale === 'de' ? 'en-US' : 'de-DE');
       await expect(page.locator('html')).toHaveAttribute('lang', locale);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       for (const width of [320, 390, 768, 1280]) {
@@ -272,10 +306,204 @@ test('responsive layouts, keyboard selection, localization and themes', async ({
         const selected = page.getByRole('tab', { name: nutrition });
         await expect(selected).toHaveAttribute('aria-selected', 'true'); await expect(selected).toBeFocused();
         expect(await selected.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe('none');
+        await expect(page.getByRole('tabpanel', { name: nutrition }).locator('.baby-care__statistics')).toContainText(locale === 'de' ? 'Nur erfasste Ereignisse' : 'Recorded events only');
+        const panel = page.getByRole('tabpanel', { name: nutrition });
+        await panel.getByRole('button', { name: locale === 'de' ? 'Woche' : 'Week', exact: true }).click();
+        const expectedDate = await page.evaluate(lang => new Intl.DateTimeFormat(lang, { dateStyle: 'medium' }).format(new Date('2020-03-23T00:00:00+01:00')), locale);
+        const expectedWeekday = await page.evaluate(lang => new Intl.DateTimeFormat(lang, { weekday: 'short' }).format(new Date('2020-03-23T00:00:00+01:00')), locale);
+        await expect(panel.locator('.baby-care__week-label').first()).toHaveText(expectedWeekday);
+        await expect(panel.locator('.baby-care__week-comparison li').first()).toContainText(expectedDate);
+        await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+        await expect(selected).toBeVisible();
+        await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
         await first.click();
       }
     } finally { await context.close(); }
   }
+});
+
+test('statistics show recorded day and Monday-based week with derived sleep intervals', async ({ page }, testInfo) => {
+  const { token } = await (await admin.get(prefix + '/csrf')).json();
+  const { child } = await (await admin.get(prefix + '/child')).json();
+  const seed = [
+    { type: 'breastfeeding', startedAt: '2020-03-28T07:00:00Z', endedAt: null, details: { side: 'unknown', durationUnknown: true } },
+    { type: 'bottle', startedAt: '2020-03-28T08:00:00Z', endedAt: null, details: { ml: 90 } },
+    { type: 'diaper', startedAt: '2020-03-28T09:00:00Z', endedAt: null, details: { kind: 'both' } },
+    { type: 'sleep', startedAt: '2020-03-28T05:00:00Z', endedAt: '2020-03-28T06:00:00Z', details: {} },
+    { type: 'sleep', startedAt: '2020-03-28T07:00:00Z', endedAt: '2020-03-28T08:00:00Z', details: {} },
+    { type: 'breastfeeding', startedAt: '2020-03-28T10:00:00Z', endedAt: '2020-03-28T10:25:00Z', details: { side: 'left' } },
+  ];
+  for (const [index, ml] of [60, 120, 75, 105, 135].entries()) {
+    const day = String(23 + index).padStart(2, '0');
+    const start = Date.parse(`2020-03-${day}T01:00:00Z`);
+    seed.push(
+      { type: 'bottle', startedAt: `2020-03-${day}T08:00:00Z`, endedAt: null, details: { ml } },
+      { type: 'diaper', startedAt: `2020-03-${day}T09:00:00Z`, endedAt: null, details: { kind: index % 2 ? 'stool' : 'wet' } },
+      { type: 'sleep', startedAt: new Date(start).toISOString(), endedAt: new Date(start + [60, 90, 120, 45, 75][index] * 60000).toISOString(), details: {} },
+    );
+  }
+  for (const [day, kind] of [['23', 'stool'], ['25', 'both'], ['27', 'wet']]) {
+    seed.push({ type: 'diaper', startedAt: `2020-03-${day}T10:00:00Z`, endedAt: null, details: { kind } });
+  }
+  for (const [index, event] of seed.entries()) {
+    const data = { ...event, id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`, childId: child.id, notes: '' };
+    expect((await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data })).status()).toBe(201);
+  }
+  await useSession(page, admin, 'en', 'light', 'de-DE');
+  const nutrition = await tab(page, 'Nutrition');
+  const nutritionStats = nutrition.locator('.baby-care__statistics');
+  await expect(nutritionStats).toContainText('90 ml');
+  await expect(nutritionStats).toContainText('Duration unknown: 1');
+  await nutrition.getByRole('button', { name: 'Week', exact: true }).click();
+  await expect(nutritionStats.locator('li')).toHaveCount(7);
+  await expect(nutritionStats).toContainText('585 ml');
+  await expect(nutritionStats.locator('.baby-care__week-comparison')).toContainText('135 ml');
+  await expect(nutritionStats.locator('.baby-care__week-chart')).toHaveAttribute('aria-hidden', 'true');
+  const bottleHeights = await nutritionStats.locator('.baby-care__week-bar--nutrition').evaluateAll(nodes => nodes.map(node => parseFloat(node.style.height)));
+  expect(new Set(bottleHeights).size).toBeGreaterThan(3);
+  const diapers = await tab(page, 'Diapers');
+  await expect(diapers.locator('.baby-care__statistics')).toContainText('Total: 9');
+  await expect(diapers.locator('.baby-care__statistics')).toContainText('Both: 2');
+  await expect(diapers.locator('.baby-care__week-stack .baby-care__week-bar--both')).toHaveCount(7);
+  await expect(diapers.locator('.baby-care__week-comparison li')).toHaveCount(7);
+  await expect(diapers.locator('.baby-care__week-comparison')).toContainText('Total: 2');
+  const sleep = await tab(page, 'Sleep');
+  await expect(sleep.locator('.baby-care__statistics-day li').filter({ hasText: 'Derived wake interval' }).first()).toBeVisible();
+  await expect(sleep.locator('.baby-care__statistics-day')).toHaveCount(7);
+  await expect(sleep.locator('.baby-care__week-comparison')).toContainText('120 min');
+  await sleep.getByRole('button', { name: 'Day', exact: true }).click();
+  await sleep.getByLabel('Statistics date').fill('2020-03-29');
+  const dstAxis = sleep.locator('.baby-care__timeline-axis');
+  await expect(dstAxis).toContainText('GMT+1');
+  await expect(dstAxis).toContainText('GMT+2');
+  for (const width of [320, 390]) { await page.setViewportSize({ width, height: 900 }); await assertTimelineGeometry(dstAxis, false); }
+  await sleep.getByLabel('Statistics date').fill('2020-03-28');
+  await expect(sleep.locator('.baby-care__statistics-day li').filter({ hasText: 'Derived wake interval' }).first()).toBeVisible();
+  await expect(sleep.locator('.baby-care__timeline-axis')).not.toContainText('GMT');
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const name of ['Nutrition', 'Sleep', 'Diapers']) {
+      const panel = await tab(page, name);
+      await expect(panel.locator('.baby-care__statistics')).toContainText('Recorded events only');
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+      await testInfo.attach(`statistics-${name.toLowerCase()}-${width}-candidate`, { body: await page.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png' });
+    }
+  }
+  for (const [width, mode] of [[320, 'Day'], [390, 'Week'], [768, 'Day'], [1280, 'Week']]) {
+    await page.setViewportSize({ width, height: 900 });
+    const tabs = page.locator('.baby-care__tabs').getByRole('tab');
+    await expect(tabs).toHaveCount(5);
+    const positions = await tabs.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().top)));
+    if (width <= 390) expect(new Set(positions).size).toBeLessThanOrEqual(2);
+    for (const name of ['Nutrition', 'Sleep', 'Diapers']) {
+      const panel = await tab(page, name);
+      const selected = panel.getByRole('button', { name: mode, exact: true });
+      await selected.click(); await expect(selected).toHaveAttribute('aria-pressed', 'true');
+      const stats = panel.locator('.baby-care__statistics');
+      await expect(stats).toContainText('Recorded events only');
+      const target = name === 'Sleep' ? stats.locator('.baby-care__statistics-day').nth(mode === 'Week' ? 5 : 0) : stats.locator('.baby-care__statistics-summary');
+      if (name === 'Sleep') {
+        await expect(target.locator('li').filter({ hasText: 'Derived wake interval' }).first()).toBeVisible();
+        await expect(target.locator('.baby-care__timeline-sleep').first()).toBeVisible();
+        await expect(target.locator('.baby-care__timeline-wake').first()).toBeVisible();
+        if (width <= 390) await assertTimelineGeometry(target.locator('.baby-care__timeline-axis'), true);
+      }
+      if (width <= 390) {
+        await panel.getByRole('button', { name: 'Week', exact: true }).click();
+        await assertWeekGeometry(stats.locator('.baby-care__week-chart'));
+        if (mode === 'Day') await selected.click();
+      }
+      await target.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
+      await expect.poll(async () => {
+        const box = await target.boundingBox(), nav = width < 1024 ? await page.locator('.nav-bottom').boundingBox() : null;
+        return !!box && box.y >= 0 && box.y + box.height <= (nav?.y ?? 900);
+      }, { message: 'the full statistics region is visible above the mobile navigation' }).toBe(true);
+      await testInfo.attach(`statistics-detail-${name.toLowerCase()}-${mode.toLowerCase()}-${width}-en-light`, { body: await target.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+      if (mode === 'Week') {
+        const chart = stats.locator('.baby-care__week-comparison');
+        await chart.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
+        await expect.poll(async () => {
+          const box = await chart.boundingBox(), nav = width < 1024 ? await page.locator('.nav-bottom').boundingBox() : null;
+          return !!box && box.y >= 0 && box.y + box.height <= (nav?.y ?? 900);
+        }, { message: 'the weekly chart and its text values are visible above navigation' }).toBe(true);
+        await testInfo.attach(`statistics-chart-${name.toLowerCase()}-week-${width}-en-light`, { body: await chart.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+      }
+    }
+  }
+  // Use recent synthetic records and the real host time for overview images;
+  // add them after the historical-week captures so they do not extend its wakes.
+  const realNow = Date.now();
+  const recent = [
+    { type: 'bottle', startedAt: new Date(realNow - 75 * 60000).toISOString(), endedAt: null, details: { ml: 80 } },
+    { type: 'diaper', startedAt: new Date(realNow - 26 * 3600000).toISOString(), endedAt: null, details: { kind: 'wet' } },
+    { type: 'sleep', startedAt: new Date(realNow - 6 * 3600000).toISOString(), endedAt: new Date(realNow - 5 * 3600000).toISOString(), details: {} },
+  ];
+  for (const [index, event] of recent.entries()) {
+    const data = { ...event, id: `00000000-0000-4000-8000-${String(index + 201).padStart(12, '0')}`, childId: child.id, notes: '' };
+    expect((await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data })).status()).toBe(201);
+  }
+  await page.clock.setFixedTime(new Date(realNow)); await page.reload();
+  const overview = await tab(page, 'Overview');
+  await expect(overview.locator('.baby-care__metric-value').first()).toContainText(/\bhr\b/i);
+  await expect(overview.locator('.baby-care__metric-value').nth(1)).toContainText(/\bday/i);
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const panel = await tab(page, 'Overview'), stats = panel.locator('.baby-care__statistics');
+    await expect(stats).toContainText('Since the last recorded');
+    await testInfo.attach(`statistics-overview-${width}-candidate`, { body: await page.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png' });
+    await stats.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await expect.poll(async () => {
+      const box = await stats.boundingBox(), nav = width < 1024 ? await page.locator('.nav-bottom').boundingBox() : null;
+      return !!box && box.y >= 0 && box.y + box.height <= (nav?.y ?? 900);
+    }, { message: 'the overview statistics are visible above navigation' }).toBe(true);
+    await testInfo.attach(`statistics-detail-overview-current-${width}-en-light`, { body: await stats.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  }
+  await page.setViewportSize({ width: 320, height: 900 });
+  const history = await tab(page, historyTabName);
+  await history.getByLabel('Day', { exact: true }).fill('2020-03-28');
+  await expect(history.locator('article')).toHaveCount(6);
+  const lastDelete = history.getByRole('button', { name: 'Delete', exact: true }).last();
+  await lastDelete.evaluate(node => node.scrollIntoView({ block: 'end' }));
+  await expect.poll(async () => {
+    const button = await lastDelete.boundingBox(), nav = await page.locator('.nav-bottom__items').boundingBox();
+    return !!button && !!nav && button.y + button.height <= nav.y;
+  }, { message: 'the last event action can scroll above the Yuvomi mobile navigation capsule' }).toBe(true);
+  await lastDelete.click({ trial: true });
+});
+
+test('statistics details in German dark theme show unknown duration and active sleep', async ({ page }, testInfo) => {
+  const { token } = await (await admin.get(prefix + '/csrf')).json();
+  const { child } = await (await admin.get(prefix + '/child')).json();
+  const unknown = { id: '00000000-0000-4000-8000-000000000101', childId: child.id, type: 'breastfeeding', startedAt: '2020-03-28T07:00:00Z', endedAt: null, details: { side: 'unknown', durationUnknown: true }, notes: '' };
+  expect((await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data: unknown })).status()).toBe(201);
+  await useSession(page, admin, 'de', 'dark', 'en-US');
+  await page.setViewportSize({ width: 390, height: 900 });
+  await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  let panel = await tab(page, 'Ernährung');
+  let stats = panel.locator('.baby-care__statistics');
+  await expect(stats).toContainText('Dauer unbekannt: 1');
+  await stats.scrollIntoViewIfNeeded();
+  await testInfo.attach('statistics-detail-nutrition-day-390-de-dark-unknown', { body: await stats.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  const active = { id: '00000000-0000-4000-8000-000000000102', childId: child.id, type: 'sleep', startedAt: new Date(Date.now() - 120000).toISOString(), endedAt: null, details: {}, notes: '' };
+  expect((await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data: active })).status()).toBe(201);
+  const recentBottle = { id: '00000000-0000-4000-8000-000000000103', childId: child.id, type: 'bottle', startedAt: new Date(Date.now() - 75 * 60000).toISOString(), endedAt: null, details: { ml: 80 }, notes: '' };
+  expect((await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data: recentBottle })).status()).toBe(201);
+  await page.clock.setFixedTime(new Date());
+  await page.reload();
+  await expect(page.getByRole('tab', { name: 'Übersicht' })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: 'Übersicht' }).locator('.baby-care__metric-value').first()).toContainText('Std.');
+  panel = await tab(page, 'Schlaf'); stats = panel.locator('.baby-care__statistics');
+  const activeDay = await page.evaluate(value => {
+    const date = new Date(value), pad = number => String(number).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }, active.startedAt);
+  await panel.getByLabel('Datum für Statistik').fill(activeDay);
+  await expect(stats).toContainText('Schlaf läuft');
+  await expect(stats.locator('.baby-care__timeline-ongoing')).toBeVisible();
+  await stats.scrollIntoViewIfNeeded();
+  await testInfo.attach('statistics-detail-sleep-day-390-de-dark-active', { body: await stats.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
 });
 
 test('capture unapproved visual candidates for views, forms and settings', async ({ page }, testInfo) => {
@@ -304,7 +532,9 @@ test('capture unapproved visual candidates for views, forms and settings', async
   for (const width of screenshotWidths) {
     await page.setViewportSize({ width, height: 900 });
     for (const [tabName, name] of screenshotViews) {
-      await tab(page, tabName); await candidate(screenshotName(name, width));
+      const panel = await tab(page, tabName);
+      if (tabName !== historyTabName) await expect(panel.locator('.baby-care__statistics')).not.toContainText('Loading');
+      await candidate(screenshotName(name, width));
     }
     for (const [category, action, name] of screenshotForms) {
       const form = await capture(page, category, action);

@@ -23,12 +23,20 @@ test('API enforces session permissions, origin, CSRF, revisions and duplication'
   try {
     assert.equal((await call('', { rawUrl: 'http://[' })).code, 400);
     assert.equal((await call('/child', { cookie: '' })).code, 401);
+    const stats = '/statistics?boundary=2020-03-29T00%3A00%3A00Z&boundary=2020-03-30T00%3A00%3A00Z';
+    assert.equal((await call(stats, { cookie: '' })).code, 401);
     const csrf = await call('/csrf');
     assert.equal(csrf.code, 200);
     const token = csrf.body.token, cookie = 'yuvomi.sid=synthetic; ' + csrf.headers['set-cookie'].split(';')[0];
     assert.equal((await call('/events', { method: 'POST', body: event, cookie })).code, 403);
     assert.equal((await call('/events', { method: 'POST', body: event, cookie, token, requestOrigin: 'https://attacker.example' })).code, 403);
     assert.equal((await call('/events', { method: 'POST', body: event, cookie: cookie.replace('synthetic', 'other'), token })).code, 403);
+    level = 'read';
+    assert.equal((await call(stats)).code, 200);
+    assert.equal((await call('/statistics?boundary=bad&boundary=2020-03-30T00%3A00%3A00Z')).code, 400);
+    assert.equal((await call(stats + '&extra=x')).code, 400);
+    level = 'none';
+    assert.equal((await call(stats)).code, 403);
     level = 'read';
     assert.equal((await call('/events', { method: 'POST', body: event, cookie, token })).code, 403);
     level = 'write';
@@ -52,6 +60,7 @@ test('API enforces session permissions, origin, CSRF, revisions and duplication'
     assert.equal(stale.code, 409); assert.equal(stale.body.error, 'stale_revision');
     assert.equal((await call('/events/' + event.id, { method: 'DELETE', body: { revision: 2 }, cookie, token })).code, 200);
     assert.equal((await call('/child', { method: 'DELETE', body: { childId: 1 }, cookie, token })).code, 200);
+    assert.equal((await call(stats)).code, 404);
     const replacement = await call('/child', { method: 'POST', body: {}, cookie, token });
     assert.equal(replacement.code, 201);
     assert.notEqual(replacement.body.child.id, 1);

@@ -71,7 +71,7 @@ export function createApp({ yuvomiUrl, fetchImpl = fetch, dataPath, allowedOrigi
     }
     if (!withinRate(req.socket?.remoteAddress ?? 'unknown')) return send(res, 429, { error: 'rate_limited' });
     const eventMatch = path.match(/^\/api\/extensions\/baby-care\/events\/([0-9a-f-]{36})$/);
-    const known = [PREFIX + '/status', PREFIX + '/csrf', PREFIX + '/child', PREFIX + '/events', PREFIX + '/events/active', PREFIX + '/events/latest'].includes(path) || eventMatch;
+    const known = [PREFIX + '/status', PREFIX + '/csrf', PREFIX + '/child', PREFIX + '/events', PREFIX + '/events/active', PREFIX + '/events/latest', PREFIX + '/statistics'].includes(path) || eventMatch;
     if (!known) return send(res, 404, { status: 'not_found' });
     if (path === PREFIX + '/status' && req.method !== 'GET') { res.setHeader('Allow', 'GET'); return send(res, 405, { status: 'method_not_allowed' }); }
     const actor = await identity(req.headers.cookie, upstream, fetchImpl);
@@ -93,6 +93,12 @@ export function createApp({ yuvomiUrl, fetchImpl = fetch, dataPath, allowedOrigi
       if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') return send(res, 400, { error: 'invalid_input' });
     }
     try {
+      if (path === PREFIX + '/statistics' && req.method === 'GET') {
+        if ([...url.searchParams.keys()].some(key => key !== 'boundary')) return send(res, 400, { error: 'invalid_input' });
+        const boundaries = url.searchParams.getAll('boundary');
+        if (boundaries.length < 2 || boundaries.length > 8) return send(res, 400, { error: 'invalid_input' });
+        return send(res, 200, store.statistics(boundaries));
+      }
       let body;
       if (mutation) {
         body = await readJson(req);

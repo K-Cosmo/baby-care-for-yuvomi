@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { openStore } from '../src/store.js';
+import { statistics } from '../src/statistics.js';
+
+const now = Date.parse('2026-03-29T12:00:00Z');
+const bounds = ['2026-03-28T23:00:00Z', '2026-03-29T22:00:00Z'];
+const make = (n, type, startedAt, endedAt, details) => ({ id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, childId: 1, type, startedAt, endedAt, details, notes: '' });
+
+test('statistics split DST-day intervals, retain unknowns, and reflect corrections and deletion', () => {
+  const store = openStore(':memory:', { now: () => now });
+  try {
+    const empty = store.statistics(bounds);
+    assert.equal(empty.days[0].diapers.total, 0); assert.equal(empty.lastSleepEndAt, null); assert.equal(empty.activeSleep, false);
+    const events = [
+      make(1, 'breastfeeding', '2026-03-28T22:30:00Z', '2026-03-29T00:30:00Z', { side: 'left' }),
+      make(2, 'breastfeeding', '2026-03-29T08:00:00Z', null, { side: 'unknown', durationUnknown: true }),
+      make(3, 'breastfeeding', '2026-03-29T09:00:00Z', null, { side: 'both' }),
+      make(4, 'bottle', '2026-03-29T07:00:00Z', null, { ml: 0 }),
+      make(5, 'diaper', '2026-03-29T06:00:00Z', null, { kind: 'both' }),
+      make(6, 'sleep', '2026-03-28T22:00:00Z', '2026-03-28T23:30:00Z', {}),
+      make(7, 'sleep', '2026-03-29T01:00:00Z', '2026-03-29T02:00:00Z', {}),
+      make(8, 'sleep', '2026-03-29T04:00:00Z', null, {}),
+    ];
+    for (const event of events) store.create(event, 1);
+    const result = store.statistics(bounds), day = result.days[0];
+    assert.equal(day.breastfeeding.completedMs, 90 * 60000);
+    assert.equal(day.breastfeeding.ongoingMs, 180 * 60000);
+    assert.equal(day.breastfeeding.unknownDuration, 1);
+    assert.deepEqual(day.breastfeeding.sides, { left: 0, right: 0, both: 1, unknown: 1 });
+    assert.deepEqual(day.bottle, { count: 1, ml: 0 });
+    assert.deepEqual(day.diapers, { total: 1, wet: 0, stool: 0, both: 1 });
+    assert.equal(day.sleep.completedMs, 90 * 60000); assert.equal(day.sleep.ongoingMs, 480 * 60000);
+    assert.deepEqual(day.sleep.timeline.segments.map(item => item.kind), ['sleep', 'wake', 'sleep', 'wake', 'ongoing']);
+    assert.equal(result.latestMealAt, '2026-03-29T09:00:00.000Z');
+    assert.equal(result.lastSleepEndAt, '2026-03-29T02:00:00.000Z'); assert.equal(result.activeSleep, true);
+    store.update(events[4].id, 1, { ...events[4], details: { kind: 'wet' } });
+    assert.equal(store.statistics(bounds).days[0].diapers.wet, 1);
+    store.remove(events[4].id, 2);
+    assert.equal(store.statistics(bounds).days[0].diapers.total, 0);
+    assert.throws(() => store.statistics([bounds[1], bounds[0]]), { code: 'invalid_input' });
+    assert.throws(() => store.statistics(Array(9).fill(bounds[0])), { code: 'invalid_input' });
+  } finally { store.close(); }
+});
+
+test('statistics union inconsistent overlaps and bound the timeline without truncating aggregates', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE children(id INTEGER); INSERT INTO children VALUES(1); CREATE TABLE events(id TEXT,child_id INTEGER,type TEXT,started_at TEXT,ended_at TEXT,details TEXT)');
+  const insert = db.prepare('INSERT INTO events VALUES(?,1,?,?,?,?)');
+  try {
+    insert.run('1', 'sleep', '2026-03-29T10:00:00.000Z', '2026-03-29T11:00:00.000Z', '{}');
+    insert.run('2', 'sleep', '2026-03-29T10:30:00.000Z', '2026-03-29T11:30:00.000Z', '{}');
+    insert.run('3', 'sleep', '2026-03-29T10:45:00.000Z', null, '{}');
+    let result = statistics(db, bounds, now).days[0].sleep;
+    assert.equal(result.completedMs, 90 * 60000); assert.equal(result.ongoingMs, 30 * 60000);
+    assert.deepEqual(result.timeline.segments.map(item => item.kind), ['sleep', 'ongoing']);
+    db.exec('DELETE FROM events');
+    for (let i = 0; i < 1100; i++) {
+      const start = Date.parse('2026-03-29T00:00:00Z') + i * 30000;
+      insert.run(String(i), 'sleep', new Date(start).toISOString(), new Date(start + 15000).toISOString(), '{}');
+    }
+    result = statistics(db, bounds, Date.parse('2026-03-30T00:00:00Z')).days[0].sleep;
+    assert.equal(result.completedMs, 1100 * 15000);
+    assert.deepEqual(result.timeline, { complete: false, segments: [] });
+  } finally { db.close(); }
+});
+
+test('duration splits across local day boundaries in the autumn clock change', () => {
+  const store = openStore(':memory:', { now: () => Date.parse('2026-10-27T00:00:00Z') });
+  try {
+    store.create(make(1, 'breastfeeding', '2026-10-24T21:30:00Z', '2026-10-25T01:30:00Z', { side: 'both' }), 1);
+    const result = store.statistics(['2026-10-23T22:00:00Z', '2026-10-24T22:00:00Z', '2026-10-25T23:00:00Z']);
+    assert.equal(result.days[0].breastfeeding.count, 1);
+    assert.equal(result.days[1].breastfeeding.count, 0);
+    assert.equal(result.days[0].breastfeeding.completedMs, 30 * 60000);
+    assert.equal(result.days[1].breastfeeding.completedMs, 210 * 60000);
+    assert.equal(Date.parse(result.days[1].to) - Date.parse(result.days[1].from), 25 * 3600000);
+  } finally { store.close(); }
+});

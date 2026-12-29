@@ -75,3 +75,26 @@ test('failed Chromium preflight stops before Podman or test resources', () => {
     assert.equal(existsSync(join(dir, 'podman-invoked')), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('documented host command preserves combined qualification output and failure status', () => {
+  const guide = readFileSync(new URL('../../deploy/mvp-acceptance.md', import.meta.url), 'utf8');
+  const block = [...guide.matchAll(/```sh\n([\s\S]*?)```/g)].map(match => match[1]).find(text => text.includes('stat-0001-evidence'));
+  assert.ok(block, 'evidence command exists in the acceptance guide');
+  const dir = mkdtempSync(join(process.cwd(), '.mvp-evidence-'));
+  try {
+    const bin = join(dir, 'bin'); mkdirSync(bin);
+    writeFileSync(join(bin, 'bash'), `#!/bin/sh
+printf 'Chromium preflight: PASS\nCandidate before: synthetic\n# tests 3\n# pass 3\nPlaywright: 2 passed\nCandidate after: synthetic\nCleanup: PASS\n'
+printf 'synthetic diagnostic\n' >&2
+exit "$STAT_FAKE_EXIT"
+`, { mode: 0o700 });
+    for (const status of [0, 7]) {
+      const result = spawnSync('/bin/bash', ['-c', block], { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STAT_FAKE_EXIT: String(status) }, encoding: 'utf8' });
+      assert.equal(result.status, status, result.stderr);
+      const match = result.stdout.match(/^Qualification log: (.+)$/m);
+      assert.ok(match, result.stdout);
+      const log = readFileSync(match[1], 'utf8');
+      for (const expected of ['Chromium preflight: PASS', 'Candidate before: synthetic', '# tests 3', '# pass 3', 'Playwright: 2 passed', 'Candidate after: synthetic', 'Cleanup: PASS', 'synthetic diagnostic', `Qualification exit: ${status}`]) assert.ok(log.includes(expected), expected);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

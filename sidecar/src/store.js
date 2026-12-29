@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { statistics } from './statistics.js';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -81,6 +82,12 @@ export function openStore(path, { now = Date.now } = {}) {
   };
   return {
     close: () => db.close(),
+    statistics: boundaries => {
+      const normalized = boundaries.map(instant);
+      db.exec('BEGIN');
+      try { const result = statistics(db, normalized, now()); db.exec('COMMIT'); return result; }
+      catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
     child: () => db.prepare('SELECT id, created_at AS createdAt FROM children ORDER BY id LIMIT 1').get() ?? null,
     createChild: () => tx(() => { if (db.prepare('SELECT 1 FROM children LIMIT 1').get()) fail('conflict'); db.prepare('INSERT INTO children(created_at) VALUES(?)').run(new Date().toISOString()); return db.prepare('SELECT id, created_at AS createdAt FROM children ORDER BY id DESC LIMIT 1').get(); }),
     removeChild: id => tx(() => { if (!db.prepare('DELETE FROM children WHERE id=?').run(id).changes) fail('not_found'); }),
