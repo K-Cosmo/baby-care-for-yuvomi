@@ -1,3 +1,5 @@
+import { DecimalSum } from './decimal-sum.js';
+
 const fail = () => { throw Object.assign(new Error('invalid_input'), { code: 'invalid_input' }); };
 
 export function statistics(db, boundaries, asOf) {
@@ -11,6 +13,8 @@ export function statistics(db, boundaries, asOf) {
     bottle: { count: 0, ml: 0 }, complementaryFood: { count: 0, grams: 0, unknownAmount: 0 }, diapers: { total: 0, wet: 0, stool: 0, both: 0 },
     sleep: { completedMs: 0, ongoingMs: 0, timeline: { complete: true, segments: [] } },
   }));
+  const amounts = days.map(() => ({ bottleMl: new DecimalSum(), foodGrams: new DecimalSum() }));
+  const periodAmounts = { bottleMl: new DecimalSum(), foodGrams: new DecimalSum() };
   // Each stream arrives in start order. Union intervals once even if stored data overlap.
   const coverage = days.map(() => Object.fromEntries(['breastfeeding', 'sleep'].map(type => [type, {
     all: { end: -Infinity, ms: 0 }, completed: { end: -Infinity, ms: 0 },
@@ -32,8 +36,8 @@ export function statistics(db, boundaries, asOf) {
       const day = days[i], a = times[i], b = times[i + 1];
       if (start >= a && start < b) {
         if (row.type === 'breastfeeding') { day.breastfeeding.count++; day.breastfeeding.sides[details.side]++; if (details.durationUnknown) day.breastfeeding.unknownDuration++; }
-        if (row.type === 'bottle') { day.bottle.count++; day.bottle.ml += details.ml; }
-        if (row.type === 'complementary_food') { day.complementaryFood.count++; if ('grams' in details) day.complementaryFood.grams += details.grams; else day.complementaryFood.unknownAmount++; }
+        if (row.type === 'bottle') { day.bottle.count++; amounts[i].bottleMl.add(details.ml); periodAmounts.bottleMl.add(details.ml); }
+        if (row.type === 'complementary_food') { day.complementaryFood.count++; if ('grams' in details) { amounts[i].foodGrams.add(details.grams); periodAmounts.foodGrams.add(details.grams); } else day.complementaryFood.unknownAmount++; }
         if (row.type === 'diaper') { day.diapers.total++; day.diapers[details.kind]++; }
       }
       if ((row.type === 'sleep' || row.type === 'breastfeeding') && !details.durationUnknown) {
@@ -41,6 +45,10 @@ export function statistics(db, boundaries, asOf) {
         if (y > x) { add(coverage[i][row.type].all, x, y); if (row.ended_at) add(coverage[i][row.type].completed, x, y); }
       }
     }
+  }
+  for (let i = 0; i < days.length; i++) {
+    days[i].bottle.ml = Number(amounts[i].bottleMl.toString());
+    days[i].complementaryFood.grams = Number(amounts[i].foodGrams.toString());
   }
   for (let i = 0; i < days.length; i++) for (const type of ['breastfeeding', 'sleep']) {
     const values = coverage[i][type]; days[i][type].completedMs = values.completed.ms;
@@ -77,5 +85,6 @@ export function statistics(db, boundaries, asOf) {
   const latest = type => db.prepare(`SELECT started_at FROM events WHERE child_id=? AND type IN (${type === 'meal' ? "'breastfeeding','bottle','complementary_food'" : "'diaper'"}) ORDER BY started_at DESC,id DESC LIMIT 1`).get(child.id)?.started_at ?? null;
   const lastSleepEndAt = db.prepare("SELECT ended_at FROM events WHERE child_id=? AND type='sleep' AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1").get(child.id)?.ended_at ?? null;
   const activeSleep = !!db.prepare("SELECT 1 FROM events WHERE child_id=? AND type='sleep' AND ended_at IS NULL LIMIT 1").get(child.id);
-  return { asOf: new Date(asOf).toISOString(), days, latestMealAt: latest('meal'), latestDiaperAt: latest('diaper'), lastSleepEndAt, activeSleep };
+  const exactAmounts = { days: amounts.map(day => ({ bottleMl: day.bottleMl.toString(), foodGrams: day.foodGrams.toString() })), bottleMl: periodAmounts.bottleMl.toString(), foodGrams: periodAmounts.foodGrams.toString() };
+  return { asOf: new Date(asOf).toISOString(), days, exactAmounts, latestMealAt: latest('meal'), latestDiaperAt: latest('diaper'), lastSleepEndAt, activeSleep };
 }

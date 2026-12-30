@@ -37,6 +37,7 @@ test('weekly charts retain exact text values and separate stacked diaper categor
     if (path.includes('/statistics?')) {
       const bounds = new URL(path, 'https://test.example').searchParams.getAll('boundary');
       return Response.json({ asOf: '2020-03-28T12:00:00Z', activeSleep: false, latestMealAt: '2020-03-28T10:45:00Z', latestDiaperAt: null, lastSleepEndAt: null,
+        exactAmounts: { bottleMl: String((bounds.length - 1) * bounds.length * 5), foodGrams: bounds.length === 8 ? '0.0007' : '0.0001', days: bounds.slice(1).map((_, i) => ({ bottleMl: String((i + 1) * 10), foodGrams: '0.0001' })) },
         days: bounds.slice(1).map((to, i) => ({ from: bounds[i], to, breastfeeding: { count: 0, sides: { left: 0, right: 0, both: 0, unknown: 0 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 }, bottle: { count: 1, ml: (i + 1) * 10 }, complementaryFood: { count: 1, grams: 0.0001, unknownAmount: 0 }, diapers: { total: i + 2, wet: i + 1, stool: 0, both: 1 }, sleep: { completedMs: i * 60000, ongoingMs: 0, timeline: { complete: true, segments: [] } } })) });
     }
     return Response.json({ events: [], next: null, sleepNeighbors: [] });
@@ -52,12 +53,12 @@ test('weekly charts retain exact text values and separate stacked diaper categor
     await all(panel('nutrition')).find(node => node.tag === 'button' && node.textContent === 'week').fire('click');
     await new Promise(resolve => setImmediate(resolve));
     let chart = all(panel('nutrition')).find(node => node.className === 'baby-care__week-comparison');
-    assert.ok(chart); assert.match(chart.textContent, /70 ml/);
+    assert.ok(chart); assert.match(chart.textContent, /70\sml/);
     assert.equal(all(chart).filter(node => node.tag === 'li').length, 7);
     assert.equal(all(chart).find(node => node.className === 'baby-care__week-chart').getAttribute('aria-hidden'), 'true');
     const foodChart = all(panel('nutrition')).filter(node => node.className === 'baby-care__week-comparison')[1];
-    assert.match(foodChart.textContent, /< 0\.001 g/);
-    assert.match(all(panel('nutrition')).find(node => node.className === 'baby-care__statistics-summary').textContent, /< 0\.001 g/);
+    assert.match(foodChart.textContent, /0\.0001\sg/);
+    assert.match(all(panel('nutrition')).find(node => node.className === 'baby-care__statistics-summary').textContent, /0\.0007\sg/);
     await find(node => node.id === 'baby-tab-diapers').fire('click');
     await new Promise(resolve => setImmediate(resolve));
     chart = all(panel('diapers')).find(node => node.className === 'baby-care__week-comparison');
@@ -98,7 +99,7 @@ test('category statistics precede events and duplicate latest entries are suppre
     const section = (view, title) => panel(view).children.find(node => node.children[0]?.textContent === title);
     assert.equal(section('diapers', 'lastRecorded').hidden, true);
     assert.equal(section('nutrition', 'lastRecorded').hidden, false);
-    assert.match(section('nutrition', 'lastRecorded').textContent, /50 ml/);
+    assert.match(section('nutrition', 'lastRecorded').textContent, /50\sml/);
     const history = section('diapers', 'todayHistory');
     assert.ok(all(history).some(node => node.tag === 'button' && node.textContent === 'edit'));
     assert.ok(all(history).some(node => node.tag === 'button' && node.textContent === 'delete'));
@@ -339,6 +340,43 @@ test('breastfeeding edit can be opened from an existing capture and from an acti
   } finally {
     controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch;
   }
+});
+
+test('legacy fractional food edits preserve the value and reject a changed fraction', async () => {
+  const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
+  let source = await readFile(sourceUrl, 'utf8');
+  source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
+    .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
+    .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  const event = { id: '00000000-0000-4000-8000-000000000001', childId: 1, type: 'complementary_food', startedAt: '2020-03-29T10:00:00.000Z', endedAt: null, details: { food: 'Pear', grams: 0.0001 }, notes: '', revision: 1 };
+  let patch;
+  globalThis.fetch = async (path, options = {}) => {
+    if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
+    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (options.method === 'PATCH') { patch = JSON.parse(options.body); return Response.json({ event }); }
+    if (path.endsWith('/events/active')) return Response.json({ events: [] });
+    return Response.json({ events: [event], next: null, sleepNeighbors: [] });
+  };
+  try {
+    const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    const root = new NodeFixture('root'); await render(root, { signal: controller.signal });
+    const history = all(root).find(node => node.id === 'baby-panel-history');
+    const card = all(history).find(node => node.className === 'baby-care__event baby-care__complementary_food');
+    await all(card).find(node => node.tag === 'button' && node.textContent === 'edit').fire('click');
+    const capture = all(root).find(node => node.className === 'baby-care__capture');
+    const amount = all(capture).find(node => node.className === 'baby-care__field baby-care__field--foodGrams').children[1];
+    const hint = all(capture).find(node => node.id === 'baby-care-legacy-quantity');
+    assert.equal(amount.step, 'any'); assert.equal(hint.hidden, false);
+    assert.equal(Number(amount.value), 0.0001);
+    amount.value = '0.0002'; await all(capture).find(node => node.tag === 'form').fire('submit');
+    assert.equal(patch, undefined);
+    amount.value = '0.0001'; await all(capture).find(node => node.tag === 'form').fire('submit');
+    assert.equal(patch.event.details.grams, 0.0001);
+  } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
 });
 
 test('household settings loads its module-local stylesheet and preserves authorization state', async () => {

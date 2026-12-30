@@ -94,7 +94,7 @@
   "week": "Woche",
   "statisticsDate": "Datum für Statistik",
   "recordedOnly": "Nur erfasste Ereignisse",
-  "knownBreastfeeding": "Bekannte Stilldauer",
+  "knownBreastfeeding": "Erfasste Stilldauer",
   "ongoingDuration": "Laufend bisher",
   "total": "Gesamt",
   "sinceMealStart": "Seit Beginn der letzten erfassten Mahlzeit",
@@ -106,7 +106,7 @@
   "ongoingSleep": "Schlaf läuft",
   "noActiveSleep": "Kein laufender Schlaf erfasst",
   "sleepStatus": "Schlafstatus",
-  "bottleVolume": "Getrunkene Fläschchenmenge",
+  "bottleVolume": "Fläschchen getrunken",
   "weeklyBottle": "Fläschchenmenge im Wochenverlauf",
   "weeklySleep": "Dokumentierter Schlaf im Wochenverlauf",
   "weeklyDiapers": "Windeln im Wochenverlauf",
@@ -116,7 +116,9 @@
   "foodName": "Lebensmittel oder Mahlzeit",
   "foodGrams": "Verzehrte Menge (g, optional)",
   "foodAmountUnknown": "Menge unbekannt",
-  "foodKnownTotal": "Bekannte Menge",
+  "foodKnownTotal": "Beikost: bekannte Menge",
   "foodUnknownCount": "Unbekannte Mengen",
-  "weeklyFood": "Beikost pro Tag"
+  "weeklyFood": "Beikost pro Tag",
+  "legacyQuantity": "Ein bestehender Dezimalwert bleibt unverändert erhalten. Eine neue Menge muss ganzzahlig sein.",
+  "foodMealCount": "Beikostmahlzeiten"
 }

@@ -94,7 +94,7 @@
   "week": "Week",
   "statisticsDate": "Statistics date",
   "recordedOnly": "Recorded events only",
-  "knownBreastfeeding": "Known breastfeeding duration",
+  "knownBreastfeeding": "Recorded breastfeeding time",
   "ongoingDuration": "Ongoing so far",
   "total": "Total",
   "sinceMealStart": "Since the last recorded meal started",
@@ -106,7 +106,7 @@
   "ongoingSleep": "Sleep in progress",
   "noActiveSleep": "No active sleep recorded",
   "sleepStatus": "Sleep status",
-  "bottleVolume": "Bottle volume consumed",
+  "bottleVolume": "Bottle consumed",
   "weeklyBottle": "Bottle volume by day",
   "weeklySleep": "Recorded sleep by day",
   "weeklyDiapers": "Diapers by day",
@@ -116,7 +116,9 @@
   "foodName": "Food or meal",
   "foodGrams": "Amount eaten (g, optional)",
   "foodAmountUnknown": "Amount unknown",
-  "foodKnownTotal": "Known amount",
+  "foodKnownTotal": "Food: known amount",
   "foodUnknownCount": "Unknown amounts",
-  "weeklyFood": "Complementary food by day"
+  "weeklyFood": "Complementary food by day",
+  "legacyQuantity": "An existing fractional quantity is preserved unchanged. A new quantity must be a whole number.",
+  "foodMealCount": "Food meals"
 }

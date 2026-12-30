@@ -56,6 +56,8 @@ test('API enforces session permissions, origin, CSRF, revisions and duplication'
     assert.equal((await call('/events', { method: 'POST', body: food, cookie, token })).code, 201);
     assert.deepEqual((await call(stats, { cookie: 'yuvomi.sid=other' })).body.days[0].complementaryFood, { count: 1, grams: 0, unknownAmount: 0 });
     assert.equal((await call('/events', { method: 'POST', body: { ...food, id: '00000000-0000-4000-8000-000000000003', details: { food: 'Pear', grams: -1 } }, cookie, token })).code, 400);
+    assert.equal((await call('/events', { method: 'POST', body: { ...food, id: '00000000-0000-4000-8000-000000000003', details: { food: 'Pear', grams: 0.5 } }, cookie, token })).code, 400);
+    assert.equal((await call('/events', { method: 'POST', body: { ...food, id: '00000000-0000-4000-8000-000000000003', type: 'bottle', details: { ml: 1.5 } }, cookie, token })).code, 400);
     assert.equal((await call('/events', { method: 'POST', body: event, cookie, token })).code, 201);
     assert.equal((await call('/events', { method: 'POST', body: { ...event, notes: 'changed' }, cookie, token })).code, 409);
     assert.equal((await call('/events', { method: 'POST', body: { ...event, creator: 10 }, cookie, token })).code, 400);

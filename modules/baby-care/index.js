@@ -83,7 +83,7 @@ export async function render(container, { signal } = {}) {
   const ended = el('input', null, { type: 'datetime-local', step: '60' });
   const ml = el('input', null, { type: 'number', min: '0', max: '2000', step: '1', inputMode: 'numeric' });
   const food = el('input', null, { type: 'text', maxLength: 200 });
-  const grams = el('input', null, { type: 'number', min: '0', max: '2000', step: 'any', inputMode: 'decimal' });
+  const grams = el('input', null, { type: 'number', min: '0', max: '2000', step: '1', inputMode: 'numeric' });
   const notes = el('textarea', null, { maxLength: 2000, rows: 2 });
   const field = (key, input) => { const node = el('label', label(key), { className: `baby-care__field baby-care__field--${key}` }); node.append(input); fields.append(node); return node; };
   fields.append(type); const modeField = field('breastfeedingMode', breastfeedingMode);
@@ -91,6 +91,8 @@ export async function render(container, { signal } = {}) {
   const side = segmented('side', ['left', 'right', 'both', 'unknown'], 'unknown');
   const mlField = field('volume', ml), milkField = field('milk', milk);
   const foodField = field('foodName', food), gramsField = field('foodGrams', grams);
+  const legacyNotice = el('p', label('legacyQuantity'), { id: 'baby-care-legacy-quantity', className: 'baby-care__field-hint', hidden: true });
+  fields.append(legacyNotice);
   const diaper = segmented('diaperKind', ['wet', 'stool', 'both'], 'wet');
   const sideField = side.group, diaperField = diaper.group;
   const notesField = field('notesOptional', notes);
@@ -123,6 +125,11 @@ export async function render(container, { signal } = {}) {
     started.value = event ? localInput(new Date(event.startedAt)) : localInput(openedAt);
     ended.value = event?.endedAt ? localInput(new Date(event.endedAt)) : '';
     side.value = event?.details.side || 'unknown'; ml.value = event?.details.ml ?? ''; milk.value = event?.details.milkType || 'unknown'; food.value = event?.details.food ?? ''; grams.value = event?.details.grams ?? ''; diaper.value = event?.details.kind || kindValue || 'wet'; notes.value = event?.notes || '';
+    ml.step = event?.type === 'bottle' && !Number.isInteger(event.details.ml) ? 'any' : '1';
+    grams.step = event?.type === 'complementary_food' && event.details.grams !== undefined && !Number.isInteger(event.details.grams) ? 'any' : '1';
+    legacyNotice.hidden = ml.step !== 'any' && grams.step !== 'any';
+    ml.setAttribute('aria-describedby', ml.step === 'any' ? legacyNotice.id : '');
+    grams.setAttribute('aria-describedby', grams.step === 'any' ? legacyNotice.id : '');
     breastfeedingMode.value = event?.details.durationUnknown ? 'unknownDuration' : event?.endedAt ? 'knownEnd' : 'liveTimer';
     formHeading.textContent = event ? `${label('edit')}: ${label(kind)}` : label(kind);
     formStatus.textContent = ''; showFields(); capture.scrollIntoView({ block: 'nearest' }); formHeading.focus({ preventScroll: true });
@@ -147,17 +154,30 @@ export async function render(container, { signal } = {}) {
   }
   const formatNumber = value => new Intl.NumberFormat(getFormatLocale()).format(value);
   const foodAmount = value => formatFoodAmount(value, getLocale(), label('foodAmountUnknown'));
-  function describe(event, omitType = false) {
+  const bottleAmount = value => formatFoodAmount(value, getFormatLocale(), '', 'ml');
+  function eventInfo(container, event) {
     const time = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(event.startedAt));
-    const detail = event.type === 'breastfeeding' ? label(event.details.side) : event.type === 'diaper' ? label(event.details.kind) : event.type === 'bottle' ? `${formatNumber(event.details.ml)} ml · ${label(event.details.milkType || 'unknown')}` : event.type === 'complementary_food' ? `${event.details.food} · ${foodAmount(event.details.grams)}` : '';
     const duration = event.endedAt ? Math.max(0, Math.floor((Date.parse(event.endedAt) - Date.parse(event.startedAt)) / 60000)) : null;
-    return [omitType ? '' : label(event.type), time, detail, duration !== null ? `${formatNumber(duration)} ${label('minutes')}` : event.details.durationUnknown ? label('durationUnknownLabel') : '', event.notes].filter(Boolean).join(' · ');
+    const heading = event.type === 'complementary_food' ? event.details.food : label(event.type);
+    container.append(el('h3', heading, { className: 'baby-care__event-title' }));
+    const details = el('div', null, { className: 'baby-care__event-details' });
+    if (event.type === 'complementary_food') details.append(el('span', label(event.type), { className: 'baby-care__event-secondary' }));
+    if (event.type === 'breastfeeding') details.append(el('span', label(event.details.side), { className: 'baby-care__event-secondary' }));
+    if (event.type === 'diaper') details.append(el('span', label(event.details.kind), { className: 'baby-care__event-secondary' }));
+    if (event.type === 'bottle') {
+      details.append(el('strong', bottleAmount(event.details.ml), { className: 'baby-care__event-amount' }), el('span', label(event.details.milkType || 'unknown'), { className: 'baby-care__event-secondary' }));
+    }
+    if (event.type === 'complementary_food') details.append(el(event.details.grams === undefined ? 'span' : 'strong', foodAmount(event.details.grams), { className: event.details.grams === undefined ? 'baby-care__event-secondary' : 'baby-care__event-amount' }));
+    if (duration !== null) details.append(el('strong', `${formatNumber(duration)} ${label('minutes')}`, { className: 'baby-care__event-amount' }));
+    else if (event.details.durationUnknown) details.append(el('span', label('durationUnknownLabel'), { className: 'baby-care__event-secondary' }));
+    container.append(details, el('time', time, { className: 'baby-care__event-secondary', dateTime: event.startedAt }));
+    if (event.notes) container.append(el('p', event.notes, { className: 'baby-care__event-note' }));
   }
   function card(event, active = false, editable = true) {
     const node = el('article', null, { className: `baby-care__event baby-care__${event.type}` });
     const content = el('div', null, { className: 'baby-care__event-content' });
     const actions = el('div', null, { className: 'baby-care__event-actions' });
-    content.append(el('p', describe(event))); node.append(content, actions);
+    eventInfo(content, event); node.append(content, actions);
     if (active) {
       node.dataset.active = 'true';
       const elapsed = el('p', null, { className: 'baby-care__elapsed' }); elapsed.dataset.startedAt = event.startedAt; content.append(elapsed);
@@ -225,22 +245,23 @@ export async function render(container, { signal } = {}) {
   function renderStatistics(view, result) {
     const output = view === 'overview' ? overviewStatistics : statisticsNodes[view].output;
     output.replaceChildren();
-    const metric = (title, value, icon, category) => {
+    const metric = (title, value, icon, category, quantity = false, status = false) => {
       const card = el('article', null, { className: `baby-care__metric baby-care__metric--${category}` });
       const heading = el('h3', null, { className: 'baby-care__metric-label' });
       const glyph = el('i'); glyph.setAttribute('data-lucide', icon); glyph.setAttribute('aria-hidden', 'true');
       heading.append(glyph, el('span', `${title}: `));
-      card.append(heading, el('strong', value, { className: 'baby-care__metric-value' }));
+      card.append(heading, el('strong', value, { className: `baby-care__metric-value${quantity ? ' baby-care__metric-value--quantity' : ''}${status ? ' baby-care__metric-value--status' : ''}` }));
       return card;
     };
     if (view === 'overview') {
       const ago = instant => instant ? elapsedParts(Date.parse(result.asOf) - Date.parse(instant)).map(([unit, value]) => new Intl.NumberFormat(getLocale(), { style: 'unit', unit, unitDisplay: 'short' }).format(value)).join(' ') : label('notRecorded');
       const cards = el('div', null, { className: 'baby-care__metrics' });
-      cards.append(metric(label('sinceMealStart'), ago(result.latestMealAt), 'milk', 'nutrition'), metric(label('sinceDiaper'), ago(result.latestDiaperAt), 'baby', 'diapers'), metric(label('sleepStatus'), label(result.activeSleep ? 'ongoingSleep' : 'noActiveSleep'), 'moon', 'sleep'), metric(label('sinceSleepEnd'), ago(result.lastSleepEndAt), 'sun', 'sleep'));
+      cards.append(metric(label('sinceMealStart'), ago(result.latestMealAt), 'milk', 'nutrition'), metric(label('sinceDiaper'), ago(result.latestDiaperAt), 'baby', 'diapers'), metric(label('sleepStatus'), label(result.activeSleep ? 'ongoingSleep' : 'noActiveSleep'), 'moon', 'sleep', false, true), metric(label('sinceSleepEnd'), ago(result.lastSleepEndAt), 'sun', 'sleep'));
       output.append(cards); window.lucide?.createIcons?.({ el: output });
       return;
     }
     const totals = (field, key) => result.days.reduce((sum, day) => sum + day[field][key], 0);
+    const exactQuantity = (kind, fallback) => result.exactAmounts?.[kind] ?? fallback;
     const minutes = value => `${formatNumber(Math.floor(value / 60000))} ${label('minutes')}`;
     const weeklyChart = (title, rows, kinds, describe) => {
       const region = el('section', null, { className: 'baby-care__week-comparison' });
@@ -265,7 +286,7 @@ export async function render(container, { signal } = {}) {
       }
       const list = el('ul');
       const format = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium' });
-      for (const day of result.days) list.append(el('li', `${format.format(new Date(day.from))}: ${describe(day)}`));
+      for (const [index, day] of result.days.entries()) list.append(el('li', `${format.format(new Date(day.from))}: ${describe(day, index)}`));
       region.append(list); output.append(region);
     };
     output.append(el('p', label('recordedOnly')));
@@ -276,16 +297,16 @@ export async function render(container, { signal } = {}) {
     if (view === 'nutrition') {
       const summary = el('div', null, { className: 'baby-care__statistics-summary' });
       const cards = el('div', null, { className: 'baby-care__metrics' });
-      cards.append(metric(label('bottleVolume'), `${formatNumber(totals('bottle', 'ml'))} ml`, 'milk', 'nutrition'), metric(label('knownBreastfeeding'), minutes(totals('breastfeeding', 'completedMs')), 'heart', 'nutrition'));
+      cards.append(metric(label('bottleVolume'), bottleAmount(exactQuantity('bottleMl', totals('bottle', 'ml'))), 'milk', 'nutrition', true), metric(label('knownBreastfeeding'), minutes(totals('breastfeeding', 'completedMs')), 'heart', 'nutrition', true), metric(label('foodKnownTotal'), foodAmount(exactQuantity('foodGrams', totals('complementaryFood', 'grams'))), 'utensils', 'nutrition', true), metric(label('foodMealCount'), formatNumber(totals('complementaryFood', 'count')), 'utensils', 'nutrition'));
       summary.append(cards, el('p', `${label('ongoingDuration')}: ${minutes(totals('breastfeeding', 'ongoingMs'))} · ${label('durationUnknownLabel')}: ${formatNumber(totals('breastfeeding', 'unknownDuration'))}`));
       summary.append(el('p', `${label('breastfeeding')}: ${formatNumber(totals('breastfeeding', 'count'))} · ${label('bottle')}: ${formatNumber(totals('bottle', 'count'))}`));
-      summary.append(el('p', `${label('complementary_food')}: ${formatNumber(totals('complementaryFood', 'count'))} · ${label('foodKnownTotal')}: ${foodAmount(totals('complementaryFood', 'grams'))} · ${label('foodUnknownCount')}: ${formatNumber(totals('complementaryFood', 'unknownAmount'))}`));
+      summary.append(el('p', `${label('foodUnknownCount')}: ${formatNumber(totals('complementaryFood', 'unknownAmount'))}`));
       const sides = el('div', null, { className: 'baby-care__side-counts' });
       for (const side of ['left', 'right', 'both', 'unknown']) sides.append(el('span', `${label(side)}: ${formatNumber(result.days.reduce((sum, day) => sum + day.breastfeeding.sides[side], 0))}`));
       summary.append(sides); output.append(summary);
       if (statisticsMode === 'week') {
-        weeklyChart(label('weeklyBottle'), result.days.map(day => [day.bottle.ml]), ['nutrition'], day => `${formatNumber(day.bottle.ml)} ml`);
-        weeklyChart(label('weeklyFood'), result.days.map(day => [day.complementaryFood.grams]), ['nutrition'], day => `${foodAmount(day.complementaryFood.grams)} · ${label('foodUnknownCount')}: ${formatNumber(day.complementaryFood.unknownAmount)}`);
+        weeklyChart(label('weeklyBottle'), result.days.map(day => [day.bottle.ml]), ['nutrition'], (day, index) => bottleAmount(result.exactAmounts?.days?.[index]?.bottleMl ?? day.bottle.ml));
+        weeklyChart(label('weeklyFood'), result.days.map(day => [day.complementaryFood.grams]), ['nutrition'], (day, index) => `${foodAmount(result.exactAmounts?.days?.[index]?.foodGrams ?? day.complementaryFood.grams)} · ${label('foodUnknownCount')}: ${formatNumber(day.complementaryFood.unknownAmount)}`);
       }
     } else if (view === 'diapers') {
       const summary = el('div', null, { className: 'baby-care__statistics-summary' });
@@ -295,11 +316,15 @@ export async function render(container, { signal } = {}) {
       summary.append(cards); output.append(summary);
       if (statisticsMode === 'week') weeklyChart(label('weeklyDiapers'), result.days.map(day => ['wet', 'stool', 'both'].map(kind => day.diapers[kind])), ['wet', 'stool', 'both'], day => `${label('total')}: ${formatNumber(day.diapers.total)} · ${['wet', 'stool', 'both'].map(kind => `${label(kind)}: ${formatNumber(day.diapers[kind])}`).join(' · ')}`);
     } else {
+      const cards = el('div', null, { className: 'baby-care__metrics' });
+      cards.append(metric(label('completedSleep'), minutes(totals('sleep', 'completedMs')), 'moon', 'sleep'), metric(label('ongoingDuration'), minutes(totals('sleep', 'ongoingMs')), 'moon', 'sleep'));
+      output.append(cards);
       if (statisticsMode === 'week') weeklyChart(label('weeklySleep'), result.days.map(day => [day.sleep.completedMs]), ['sleep'], day => minutes(day.sleep.completedMs));
       for (const day of result.days) {
         const group = el('section', null, { className: 'baby-care__statistics-day' });
         const dateText = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium' }).format(new Date(day.from));
-        group.append(el('h3', dateText), el('p', `${label('completedSleep')}: ${minutes(day.sleep.completedMs)} · ${label('ongoingDuration')}: ${minutes(day.sleep.ongoingMs)}`));
+        group.append(el('h3', dateText));
+        if (statisticsMode === 'week') group.append(el('p', `${label('completedSleep')}: ${minutes(day.sleep.completedMs)} · ${label('ongoingDuration')}: ${minutes(day.sleep.ongoingMs)}`));
         if (!day.sleep.timeline.complete) group.append(el('p', label('timelinePartial')));
         else {
           const timeline = el('div', null, { className: 'baby-care__timeline' }); timeline.setAttribute('aria-hidden', 'true');
@@ -451,7 +476,7 @@ export async function render(container, { signal } = {}) {
       categoryNodes.sleep.active.replaceChildren(...(sleeps.length ? sleeps.map(e => card(e, true)) : [el('p', label('nothingActive'))]));
       latest.replaceChildren(...['breastfeeding', 'bottle', 'complementary_food', 'sleep', 'diaper'].map(kind => {
         const item = recentEvents.events.find(e => e.type === kind); const tile = el('article', null, { className: `baby-care__tile baby-care__${kind}` });
-        tile.append(el('h3', label(kind)), el('p', item ? describe(item, true) : label('notRecorded'))); return tile;
+        if (item) eventInfo(tile, item); else tile.append(el('h3', label(kind)), el('p', label('notRecorded'))); return tile;
       }));
       latestEvents = recentEvents.events;
       renderActions(); await Promise.all([loadHistory(), loadToday(), loadStatistics()]); updateElapsed(); status.textContent = label(sessionChanged ? 'sessionChanged' : 'ready'); retry.hidden = true;
@@ -469,6 +494,8 @@ export async function render(container, { signal } = {}) {
     event.preventDefault(); if (!child || writing) return; setWriting(true); formStatus.textContent = '';
     try {
       if (draftChildId !== child.id) throw Error('conflict');
+      const validQuantity = (input, key) => input.value === '' || Number.isInteger(Number(input.value)) || (editing?.details?.[key] === Number(input.value));
+      if ((type.value === 'bottle' && !validQuantity(ml, 'ml')) || (type.value === 'complementary_food' && !validQuantity(grams, 'grams'))) throw Error('invalid_input');
       const details = type.value === 'breastfeeding' ? { side: side.value, ...(breastfeedingMode.value === 'unknownDuration' ? { durationUnknown: true } : {}) } : type.value === 'bottle' ? { ml: Number(ml.value), ...(milk.value !== 'unknown' ? { milkType: milk.value } : {}) } : type.value === 'complementary_food' ? { food: food.value, ...(grams.value === '' ? {} : { grams: Number(grams.value) }) } : type.value === 'diaper' ? { kind: diaper.value } : {};
       const startTime = editing && sameLocal(started.value, editing.startedAt) ? editing.startedAt : !editing && sameLocal(started.value, openedAt) ? openedAt.toISOString() : fromLocal(started.value);
       const endTime = !endField.hidden && ended.value ? editing?.endedAt && sameLocal(ended.value, editing.endedAt) ? editing.endedAt : fromLocal(ended.value) : null;

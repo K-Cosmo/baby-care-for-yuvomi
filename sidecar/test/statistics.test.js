@@ -3,10 +3,27 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { openStore } from '../src/store.js';
 import { statistics } from '../src/statistics.js';
+import { DecimalSum } from '../src/decimal-sum.js';
 
 const now = Date.parse('2026-03-29T12:00:00Z');
 const bounds = ['2026-03-28T23:00:00Z', '2026-03-29T22:00:00Z'];
 const make = (n, type, startedAt, endedAt, details) => ({ id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, childId: 1, type, startedAt, endedAt, details, notes: '' });
+
+test('historical decimal quantities have exact daily and period sums without binary artifacts', () => {
+  const tiny = new DecimalSum(); tiny.add(Number.MIN_VALUE); assert.equal(Number(tiny.toString()), Number.MIN_VALUE);
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE children(id INTEGER); INSERT INTO children VALUES(1); CREATE TABLE events(id TEXT,child_id INTEGER,type TEXT,started_at TEXT,ended_at TEXT,details TEXT)');
+  const insert = db.prepare('INSERT INTO events VALUES(?,1,?,?,NULL,?)');
+  try {
+    insert.run('1', 'complementary_food', '2026-03-28T10:00:00.000Z', JSON.stringify({ food: 'Pear', grams: 0.1 }));
+    insert.run('2', 'complementary_food', '2026-03-29T10:00:00.000Z', JSON.stringify({ food: 'Pear', grams: 0.2 }));
+    insert.run('3', 'bottle', '2026-03-28T11:00:00.000Z', JSON.stringify({ ml: 12.3456 }));
+    insert.run('4', 'bottle', '2026-03-29T11:00:00.000Z', JSON.stringify({ ml: 0.0001 }));
+    const result = statistics(db, ['2026-03-28T00:00:00Z', '2026-03-29T00:00:00Z', '2026-03-30T00:00:00Z'], now);
+    assert.deepEqual(result.exactAmounts, { days: [{ bottleMl: '12.3456', foodGrams: '0.1' }, { bottleMl: '0.0001', foodGrams: '0.2' }], bottleMl: '12.3457', foodGrams: '0.3' });
+    assert.equal(result.days[1].bottle.ml, 0.0001);
+  } finally { db.close(); }
+});
 
 test('statistics split DST-day intervals, retain unknowns, and reflect corrections and deletion', () => {
   const store = openStore(':memory:', { now: () => now });
