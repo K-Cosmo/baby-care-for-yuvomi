@@ -11,7 +11,7 @@ export function statistics(db, boundaries, asOf) {
     from: new Date(from).toISOString(), to: new Date(times[i + 1]).toISOString(),
     breastfeeding: { count: 0, sides: { left: 0, right: 0, both: 0, unknown: 0 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 },
     bottle: { count: 0, ml: 0 }, complementaryFood: { count: 0, grams: 0, unknownAmount: 0 }, diapers: { total: 0, wet: 0, stool: 0, both: 0 },
-    sleep: { completedMs: 0, ongoingMs: 0, timeline: { complete: true, segments: [] } },
+    sleep: { completedCount: 0, completedMs: 0, ongoingMs: 0, timeline: { complete: true, segments: [] } },
   }));
   const amounts = days.map(() => ({ bottleMl: new DecimalSum(), foodGrams: new DecimalSum() }));
   const periodAmounts = { bottleMl: new DecimalSum(), foodGrams: new DecimalSum() };
@@ -39,6 +39,7 @@ export function statistics(db, boundaries, asOf) {
         if (row.type === 'bottle') { day.bottle.count++; amounts[i].bottleMl.add(details.ml); periodAmounts.bottleMl.add(details.ml); }
         if (row.type === 'complementary_food') { day.complementaryFood.count++; if ('grams' in details) { amounts[i].foodGrams.add(details.grams); periodAmounts.foodGrams.add(details.grams); } else day.complementaryFood.unknownAmount++; }
         if (row.type === 'diaper') { day.diapers.total++; day.diapers[details.kind]++; }
+        if (row.type === 'sleep' && row.ended_at) day.sleep.completedCount++;
       }
       if ((row.type === 'sleep' || row.type === 'breastfeeding') && !details.durationUnknown) {
         const x = Math.max(start, a), y = Math.min(end, b, asOf);

@@ -4,9 +4,10 @@ import { closeContexts } from '../close-contexts.js';
 import { screenshotWidths, screenshotViews, screenshotForms, screenshotSettings, screenshotName } from '../screenshot-candidates.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { contrastRatio, relativeLuminance } from '../color-contrast.js';
 
 const test = base.extend({
   caregiverContexts: async ({ browser }, use) => {
@@ -66,31 +67,62 @@ async function resetChild() {
   if (current.child) expect((await admin.delete(prefix + '/child', { headers, data: { childId: current.child.id } })).status()).toBe(200);
   expect((await admin.post(prefix + '/child', { headers, data: {} })).status()).toBe(201);
 }
-async function useSession(page, api, locale = 'en', theme = 'light', numberLocale = null) {
+async function useSession(page, api, locale = 'en', theme = 'light', numberLocale = null, fixedTime = false) {
   const cookies = (await api.storageState()).cookies;
   await page.context().addCookies(cookies.filter(cookie => cookie.name === 'yuvomi.sid'));
   await page.addInitScript(({ locale, theme, numberLocale }) => { localStorage.setItem('yuvomi-locale', locale); localStorage.setItem('yuvomi-theme', theme); if (numberLocale) localStorage.setItem('yuvomi-number-locale', numberLocale); }, { locale, theme, numberLocale });
-  await page.clock.install({ time: new Date('2020-03-28T12:00:00Z') });
+  if (fixedTime) await page.clock.setFixedTime(new Date('2020-03-28T12:00:00Z'));
+  else await page.clock.install({ time: new Date('2020-03-28T12:00:00Z') });
   await page.goto('/m/baby-care');
   await expect(page.getByRole('tab', { name: locale === 'de' ? 'Übersicht' : 'Overview' })).toBeVisible();
-  await expect(page.locator('.baby-care__status')).toHaveText(locale === 'de' ? 'Aktualisiert' : 'Up to date');
+  await expect(page.locator('.baby-care__status')).toHaveText('');
 }
 async function tab(page, name) { await page.getByRole('tab', { name, exact: true }).click(); return page.getByRole('tabpanel', { name, exact: true }); }
+async function statisticsPanel(page, category, german = false) {
+  const panel = await tab(page, german ? 'Statistik' : 'Statistics');
+  await panel.getByRole('button', { name: category, exact: true }).click();
+  return panel.locator('.baby-care__section').filter({ has: page.getByRole('heading', { name: category, exact: true }) });
+}
 async function assertWeekGeometry(chart) {
-  await expect(chart.locator('.baby-care__week-stack')).toHaveCount(7);
-  const problems = await chart.locator('.baby-care__week-stack').evaluateAll(stacks => stacks.flatMap((stack, index) => {
-    const box = stack.getBoundingClientRect();
-    const bars = [...stack.querySelectorAll('.baby-care__week-bar')].map(node => ({ box: node.getBoundingClientRect(), percent: parseFloat(node.style.height) }));
-    const errors = [];
-    let bottom = box.bottom - parseFloat(getComputedStyle(stack).borderBottomWidth);
-    for (const bar of bars) {
-      if (bar.percent === 0 && bar.box.height > 0.1) errors.push(`column ${index}: zero has height`);
-      if (Math.abs(bar.box.bottom - bottom) > 1) errors.push(`column ${index}: gap or wrong baseline`);
-      bottom = bar.box.top;
-    }
-    return errors;
+  const lines = chart.locator('.baby-care__line-color');
+  const deltas = await lines.evaluateAll(nodes => nodes.map(node => Number(node.getAttribute('x2')) - Number(node.getAttribute('x1'))));
+  expect(deltas.every(delta => delta === 100)).toBe(true);
+  const targets = await chart.locator('..').locator('.baby-care__line-point').evaluateAll(nodes => nodes.map(node => {
+    const box = node.getBoundingClientRect(); return { left: box.left, right: box.right, top: box.top, bottom: box.bottom };
   }));
-  expect(problems).toEqual([]);
+  for (let index = 1; index < targets.length; index++) {
+    const a = targets[index - 1], b = targets[index];
+    expect(Math.min(a.right, b.right) - Math.max(a.left, b.left) <= 1 || Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) <= 1).toBe(true);
+  }
+  for (const point of await chart.locator('..').locator('.baby-care__line-point').all()) {
+    await expect(point).toHaveAttribute('aria-label', /.+/);
+    const box = await point.boundingBox(); expect(box.width).toBeGreaterThanOrEqual(44); expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+}
+async function assertStatisticsReachable(page, region, width) {
+  const parts = region.locator('h3, .baby-care__metric, .baby-care__side-ring, .baby-care__side-counts li, .baby-care__timeline, .baby-care__timeline-axis, .baby-care__legend > span, .baby-care__line-chart, .baby-care__chart-scale, .baby-care__line-labels, .baby-care__chart-readout, p, summary, button');
+  async function check(part) {
+    if (!await part.isVisible()) return;
+    await part.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await expect.poll(() => part.evaluate((node, mobile) => {
+      const rect = element => { const r=element.getBoundingClientRect(); return { left:r.left, right:r.right, top:r.top, bottom:r.bottom, width:r.width, height:r.height }; };
+      const main=document.querySelector('#main-content'), nav=document.querySelector('.nav-bottom'), items=document.querySelector('.nav-bottom__items');
+      const box=rect(node), viewport=rect(main), capsule=mobile && items ? rect(items) : null;
+      const outer=mobile && nav ? rect(nav) : null, bottom=Math.min(innerHeight, viewport.bottom, capsule?.top ?? innerHeight);
+      return { reachable: !!main && (!mobile || !!capsule) && box.width>0 && box.height>0 && box.left>=Math.max(0,viewport.left) && box.right<=Math.min(innerWidth,viewport.right) && box.top>=Math.max(0,viewport.top) && box.bottom<=bottom,
+        horizontal: document.documentElement.scrollWidth<=document.documentElement.clientWidth && main.scrollWidth<=main.clientWidth, box, viewport, capsule, outer, scrollTop:main.scrollTop, scrollMax:main.scrollHeight-main.clientHeight };
+    }, width<1024), { message:`statistics content must scroll fully above the interactive navigation at ${width}px` }).toMatchObject({reachable:true,horizontal:true});
+    if (['BUTTON','SUMMARY'].includes(await part.evaluate(node=>node.tagName))) await part.click({ trial:true });
+  }
+  for (const part of await parts.all()) await check(part);
+  for (const detail of await region.locator('details').all()) {
+    if (!await detail.isVisible()) continue;
+    const summary=detail.locator('summary'); await check(summary);
+    const wasOpen=await detail.evaluate(node=>node.open);
+    if (!wasOpen) await summary.click();
+    for (const item of await detail.locator('li').all()) await check(item);
+    if (!wasOpen) { await check(summary); await summary.click(); }
+  }
 }
 async function assertTimelineGeometry(axis, singleLine) {
   await expect(axis).toBeVisible();
@@ -111,12 +143,18 @@ async function assertTimelineGeometry(axis, singleLine) {
   expect(problems).toEqual([]);
 }
 async function capture(page, category, action) {
-  const panel = await tab(page, category);
-  await panel.getByRole('button', { name: action, exact: true }).click();
-  return page.locator('.baby-care__capture');
+  await tab(page, category);
+  const [name, kind] = action.split(': ');
+  await page.locator('.baby-care__actions').getByRole('button', { name, exact: true }).click();
+  const dialog = page.locator('.baby-care__capture');
+  if (kind) await dialog.getByRole('radio', { name: kind, exact: true }).check();
+  return dialog;
+}
+async function eventAction(card, action) {
+  await card.getByRole('button', { name: new RegExp(`^${action}:`) }).click();
 }
 async function save(form) {
-  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await form.getByRole('button', { name: /^(Save|Start)$/ }).click();
   await expect(form).toBeHidden();
 }
 async function eventCard(page, text) {
@@ -141,7 +179,7 @@ test.beforeEach(async () => {
   await permissions('write'); await resetChild();
 });
 
-test('login, module navigation and all five tabs', async ({ page }) => {
+test('login, module navigation and all six tabs', async ({ page }) => {
   await page.goto('/login');
   await page.locator('#username').fill('test-admin');
   await page.locator('#password').fill(password);
@@ -149,7 +187,7 @@ test('login, module navigation and all five tabs', async ({ page }) => {
   await expect(page).not.toHaveURL(/\/login/);
   await page.locator('.nav-sidebar').getByRole('link', { name: 'Baby Care', exact: true }).click();
   await expect(page).toHaveURL(/\/m\/baby-care$/);
-  for (const name of ['Overview', 'Nutrition', 'Sleep', 'Diapers', historyTabName]) {
+  for (const name of ['Overview', 'Nutrition', 'Sleep', 'Diapers', historyTabName, 'Statistics']) {
     const panel = await tab(page, name); await expect(panel).toBeVisible();
   }
 });
@@ -171,7 +209,7 @@ test('breastfeeding modes and editing retain their recorded state', async ({ pag
   await form.getByLabel('Notes (optional)').fill('active synthetic'); await save(form);
   for (const [text, mode] of [['completed synthetic', 'knownEnd'], ['unknown synthetic', 'unknownDuration'], ['active synthetic', 'liveTimer']]) {
     const card = await eventCard(page, text); await expect(card).toBeVisible();
-    await card.getByRole('button', { name: 'Edit' }).click();
+    await eventAction(card, 'Edit');
     form = page.locator('.baby-care__capture'); await expect(form.getByLabel('Recording')).toHaveValue(mode);
     await form.getByLabel('Notes (optional)').fill(text + ' edited'); await save(form);
     await expect((await eventCard(page, text + ' edited'))).toBeVisible();
@@ -191,7 +229,7 @@ test('complementary food capture, shared corrections and separate statistics', a
   expect(englishLocales).toEqual({ browser: 'de-DE', app: 'en', numbers: 'de-DE' });
   const overview = await tab(page, 'Overview');
   await page.setViewportSize({ width: 320, height: 900 });
-  await testInfo.attach('food-overview-actions-320-en-light', { body: await overview.locator('.baby-care__actions').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+  await testInfo.attach('food-overview-actions-320-en-light', { body: await page.locator('.baby-care__actions').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
   let form = await capture(page, 'Overview', 'Complementary food');
   await form.getByLabel('Food or meal').fill('Pear puree');
   await form.getByLabel('Notes (optional)').fill('synthetic food');
@@ -209,14 +247,14 @@ test('complementary food capture, shared corrections and separate statistics', a
   await page.setViewportSize({ width: 390, height: 900 });
   await testInfo.attach('food-day-unknown-390-en-light', { body: await unknownNutrition.locator('.baby-care__statistics-summary').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
   card = await eventCard(page, 'synthetic food');
-  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  await eventAction(card, 'Edit');
   form = page.locator('.baby-care__capture');
   await form.getByLabel('Amount eaten (g, optional)').fill('0');
   await page.setViewportSize({ width: 768, height: 900 });
   await testInfo.attach('food-edit-zero-768-en-light', { body: await form.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
   await save(form);
   card = await eventCard(page, 'synthetic food'); await expect(card).toContainText('0 g');
-  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  await eventAction(card, 'Edit');
   form = page.locator('.baby-care__capture');
   const quantity = form.getByLabel('Amount eaten (g, optional)');
   await quantity.fill('0.5');
@@ -224,7 +262,7 @@ test('complementary food capture, shared corrections and separate statistics', a
   await quantity.fill('1');
   await save(form);
   card = await eventCard(page, 'synthetic food'); await expect(card).toContainText('1 g');
-  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  await eventAction(card, 'Edit');
   form = page.locator('.baby-care__capture');
   await expect(form.getByLabel('Amount eaten (g, optional)')).toHaveValue('1');
   await form.getByLabel('Notes (optional)').fill('synthetic food corrected');
@@ -232,7 +270,7 @@ test('complementary food capture, shared corrections and separate statistics', a
   const latestFood = (await (await page.request.get(prefix + '/events/latest')).json()).events.find(item => item.type === 'complementary_food');
   expect(latestFood.details.grams).toBe(1);
   card = await eventCard(page, 'synthetic food corrected');
-  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  await eventAction(card, 'Edit');
   form = page.locator('.baby-care__capture');
   await form.getByLabel('Amount eaten (g, optional)').fill('0');
   await save(form);
@@ -257,21 +295,22 @@ test('complementary food capture, shared corrections and separate statistics', a
       await testInfo.attach(`redesign-${name}-390-de-dark-full`, { body: await shared.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png' });
     }
     const sharedNutrition = await tab(shared, 'Ernährung');
-    await testInfo.attach('food-nutrition-actions-390-de-dark', { body: await sharedNutrition.locator('.baby-care__actions').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+    await testInfo.attach('food-nutrition-actions-390-de-dark', { body: await shared.locator('.baby-care__actions').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
     const sharedForm = await capture(shared, 'Ernährung', 'Beikost');
     await testInfo.attach('food-capture-390-de-dark', { body: await sharedForm.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
   } finally { await second.close(); }
   const nutrition = await tab(page, 'Nutrition');
   await expect(nutrition.locator('.baby-care__statistics')).toContainText('Food meals: 2');
   await expect(nutrition.locator('.baby-care__statistics')).toContainText('Food: known amount: 35 g');
-  await expect(nutrition.locator('.baby-care__statistics')).toContainText('Unknown amounts: 0');
-  await expect(nutrition.locator('.baby-care__statistics')).toContainText('Bottle consumed: 0 ml');
+  await expect(nutrition.locator('.baby-care__statistics')).not.toContainText('Unknown amounts: 0');
+  await expect(nutrition.locator('.baby-care__statistics')).toContainText('Bottle consumed: Not recorded');
   for (const width of [320, 768]) {
     await page.setViewportSize({ width, height: 900 });
     await testInfo.attach(`food-day-known-${width}-en-light`, { body: await nutrition.locator('.baby-care__statistics-summary').screenshot({ animations: 'disabled' }), contentType: 'image/png' });
   }
-  await nutrition.getByRole('button', { name: 'Week', exact: true }).click();
-  const foodChart = nutrition.locator('.baby-care__week-comparison').filter({ hasText: 'Complementary food by day' });
+  const nutritionWeek = await statisticsPanel(page, 'Nutrition');
+  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByRole('button', { name: 'Week', exact: true }).click();
+  const foodChart = nutritionWeek.locator('.baby-care__week-comparison').filter({ hasText: 'Complementary food by day' });
   await expect(foodChart).toContainText('35 g');
   await expect(foodChart).not.toContainText('ml');
   for (const width of [390, 1280]) {
@@ -282,7 +321,7 @@ test('complementary food capture, shared corrections and separate statistics', a
   await page.getByLabel('Category').selectOption('complementary_food');
   card = await eventCard(page, 'synthetic food');
   page.once('dialog', dialog => dialog.accept());
-  await card.getByRole('button', { name: 'Delete', exact: true }).click();
+  await eventAction(card, 'Delete');
   await expect(card).toHaveCount(0);
   await tab(page, 'Nutrition');
   await expect(page.getByRole('tabpanel', { name: 'Nutrition' }).locator('.baby-care__statistics')).toContainText('Food meals: 1');
@@ -306,7 +345,7 @@ test('complementary food capture, shared corrections and separate statistics', a
     } finally { db.close(); }
   } finally { await sidecarCommand('start'); }
   await page.reload();
-  await expect(page.locator('.baby-care__status')).toHaveText('Up to date');
+  await expect(page.locator('.baby-care__status')).toHaveText('');
   await page.setViewportSize({ width: 768, height: 900 });
   await tab(page, historyTabName);
   for (const [notes, amount, field, raw] of [
@@ -316,7 +355,7 @@ test('complementary food capture, shared corrections and separate statistics', a
     const legacyCard = await eventCard(page, notes);
     await expect(legacyCard).toContainText(amount);
     await testInfo.attach(`food-legacy-${field.startsWith('Amount') ? 'food' : 'bottle'}-history-768-en-light`, { body: await legacyCard.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
-    await legacyCard.getByRole('button', { name: 'Edit', exact: true }).click();
+    await eventAction(legacyCard, 'Edit');
     const edit = page.locator('.baby-care__capture');
     await expect(edit.getByLabel(field)).toHaveValue(raw);
     await testInfo.attach(`food-legacy-${field.startsWith('Amount') ? 'food' : 'bottle'}-edit-768-en-light`, { body: await edit.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
@@ -329,10 +368,11 @@ test('complementary food capture, shared corrections and separate statistics', a
   const legacyNutrition = await tab(page, 'Nutrition');
   await expect(legacyNutrition.locator('.baby-care__statistics')).toContainText('47.3456 g');
   await expect(legacyNutrition.locator('.baby-care__statistics')).toContainText('0,0001 ml');
-  await legacyNutrition.getByRole('button', { name: 'Week', exact: true }).click();
-  await expect(legacyNutrition.locator('.baby-care__statistics')).toContainText('47.3456 g');
-  await expect(legacyNutrition.locator('.baby-care__week-comparison').filter({ hasText: 'Complementary food by day' })).toContainText('47.3456 g');
-  await expect(legacyNutrition.locator('.baby-care__week-comparison').filter({ hasText: 'Bottle' })).toContainText('0,0001 ml');
+  const legacyWeek = await statisticsPanel(page, 'Nutrition');
+  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByRole('button', { name: 'Week', exact: true }).click();
+  await expect(legacyWeek.locator('.baby-care__statistics')).toContainText('47.3456 g');
+  await expect(legacyWeek.locator('.baby-care__week-comparison').filter({ hasText: 'Complementary food by day' })).toContainText('47.3456 g');
+  await expect(legacyWeek.locator('.baby-care__week-comparison').filter({ hasText: 'Bottle' })).toContainText('0,0001 ml');
   } finally { await english.close(); }
 });
 
@@ -351,7 +391,9 @@ test('bottle, diapers, totals, correction, deletion and chronological filter', a
   const diaperPanel = await tab(page, 'Diapers');
   await expect(diaperPanel).toContainText('Wet: 1'); await expect(diaperPanel).toContainText('Stool: 1'); await expect(diaperPanel).toContainText('Both: 1');
   const nutrition = await tab(page, 'Nutrition'); await expect(nutrition).toContainText('90 ml');
-  let card = await eventCard(page, 'bottle synthetic'); await card.getByRole('button', { name: 'Edit' }).click();
+  let card = await eventCard(page, 'bottle synthetic');
+  const editButton = card.getByRole('button', { name: /^Edit:/ }); await editButton.focus();
+  await expect(editButton).toBeFocused(); await page.keyboard.press('Enter');
   form = page.locator('.baby-care__capture'); await form.getByLabel('Consumed volume (ml)').fill('110'); await save(form);
   card = await eventCard(page, 'bottle synthetic'); await expect(card).toContainText('110 ml');
   const panel = await tab(page, historyTabName);
@@ -359,7 +401,7 @@ test('bottle, diapers, totals, correction, deletion and chronological filter', a
   await expect(articles.first()).toContainText('bottle synthetic');
   await panel.getByLabel('Category').selectOption('diaper'); await expect(panel.locator('article')).toHaveCount(3);
   await panel.getByLabel('Category').selectOption('bottle');
-  page.once('dialog', dialog => dialog.accept()); await panel.locator('article').first().getByRole('button', { name: 'Delete' }).click();
+  page.once('dialog', dialog => dialog.accept()); await eventAction(panel.locator('article').first(), 'Delete');
   await expect(panel.locator('article')).toHaveCount(0);
 });
 
@@ -375,19 +417,42 @@ test('sleep persists through sidecar restart and then stops', async ({ page }) =
   await expect(panel).toContainText('Completed sleep');
 });
 
-test('tab navigation preserves drafts; capture switch discards and outage retry preserves', async ({ page }) => {
+test('dirty dialog cancellation is confirmed and outage retry preserves inputs', async ({ page }) => {
   await useSession(page, admin);
   let form = await capture(page, 'Nutrition', 'Breastfeeding');
+  await page.keyboard.press('Escape');
+  await expect(form).toBeHidden();
+  form = await capture(page, 'Nutrition', 'Breastfeeding');
   await form.getByLabel('Notes (optional)').fill('draft synthetic');
-  await tab(page, 'Sleep'); await expect(form.getByLabel('Notes (optional)')).toHaveValue('draft synthetic');
-  await (await tab(page, 'Sleep')).getByRole('button', { name: 'Sleep', exact: true }).click();
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.keyboard.press('Escape');
+  await expect(form.getByLabel('Notes (optional)')).toHaveValue('draft synthetic');
+  page.once('dialog', dialog => dialog.dismiss());
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  await expect(form.getByLabel('Notes (optional)')).toHaveValue('draft synthetic');
+  page.once('dialog', dialog => dialog.accept());
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  await expect(form).toBeHidden();
+  await expect(page.locator('.baby-care__actions').getByRole('button', { name: 'Breastfeeding', exact: true })).toBeFocused();
+  await tab(page, 'Sleep');
+  await page.locator('.baby-care__actions').getByRole('button', { name: 'Sleep', exact: true }).click();
   await expect(form.getByLabel('Notes (optional)')).toHaveValue('');
   await form.getByLabel('Notes (optional)').fill('outage synthetic');
+  const started = await form.getByLabel('Start time').inputValue();
+  const ended = await form.getByLabel('End (optional)').inputValue();
+  const start = form.getByRole('button', { name: 'Start', exact: true });
   await sidecarCommand('stop');
-  await form.getByRole('button', { name: 'Save' }).click();
+  const failedPoll = page.waitForResponse(response => new URL(response.url()).pathname === prefix + '/csrf' && response.status() === 502);
+  await page.clock.fastForward(30000); await failedPoll;
+  await expect(form).toBeVisible(); await expect(start).toBeEnabled();
   await expect(form).toContainText('unavailable');
   await expect(form.getByLabel('Notes (optional)')).toHaveValue('outage synthetic');
-  await sidecarCommand('start'); await form.getByRole('button', { name: 'Save' }).click(); await expect(form).toBeHidden();
+  await expect(form.getByLabel('Start time')).toHaveValue(started); await expect(form.getByLabel('End (optional)')).toHaveValue(ended);
+  await start.click();
+  await expect(form).toContainText('unavailable');
+  await expect(form.getByLabel('Notes (optional)')).toHaveValue('outage synthetic');
+  await expect(form.getByLabel('Start time')).toHaveValue(started); await expect(form.getByLabel('End (optional)')).toHaveValue(ended);
+  await sidecarCommand('start'); await expect(start).toBeEnabled(); await start.click(); await expect(form).toBeHidden();
   await expect(page.locator('.baby-care__event[data-active="true"]').first()).toContainText('outage synthetic');
 });
 
@@ -401,13 +466,13 @@ test('two independent caregivers see shared records and enforce none/read/write'
   await permissions('read');
   expect((await member.get(prefix + '/status')).status()).toBe(200);
   await second.reload(); const nutrition = await tab(second, 'Nutrition');
-  await expect(nutrition.getByRole('button', { name: 'Bottle', exact: true })).toBeDisabled();
+  await expect(second.locator('.baby-care__actions').getByRole('button', { name: 'Bottle', exact: true })).toBeDisabled();
   await permissions('none');
   expect((await member.get(prefix + '/status')).status()).toBe(403);
   await second.reload(); await expect(second.getByText('shared synthetic')).toHaveCount(0);
   await permissions('write');
   expect((await member.get(prefix + '/status')).status()).toBe(200);
-  await second.goto('/m/baby-care'); await expect((await tab(second, 'Nutrition')).getByRole('button', { name: 'Bottle', exact: true })).toBeEnabled();
+  await second.goto('/m/baby-care'); await tab(second, 'Nutrition'); await expect(second.locator('.baby-care__actions').getByRole('button', { name: 'Bottle', exact: true })).toBeEnabled();
 });
 
 test('revoked member session cannot access the sidecar', async ({ browser }) => {
@@ -461,9 +526,9 @@ test('responsive layouts, keyboard selection, localization and themes', async ({
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
         if (width <= 390) {
           const tabs = page.locator('.baby-care__tabs').getByRole('tab');
-          await expect(tabs).toHaveCount(5);
+          await expect(tabs).toHaveCount(6);
           let baseline;
-          for (let index = 0; index < 5; index++) {
+          for (let index = 0; index < 6; index++) {
             await tabs.nth(index).click();
             // Offset geometry excludes Yuvomi's transient pressed-button transform.
             const geometry = await tabs.evaluateAll(nodes => nodes.map(node => ({ x: node.offsetLeft, y: node.offsetTop, width: node.offsetWidth, height: node.offsetHeight })));
@@ -483,10 +548,11 @@ test('responsive layouts, keyboard selection, localization and themes', async ({
             if (!baseline) baseline = geometry;
             else expect(geometry, 'switching tabs must not change navigation geometry').toEqual(baseline);
             expect(geometry.every(box => box.width >= 44 && box.height >= 44)).toBe(true);
+            const rows = new Set(geometry.map(box => box.y));
+            expect(rows.size).toBeLessThanOrEqual(3);
             expect(geometry[0].y).toBe(geometry[1].y);
-            expect(geometry[1].y).toBe(geometry[2].y);
-            expect(geometry[3].y).toBe(geometry[4].y);
-            expect(geometry[3].y).toBeGreaterThan(geometry[2].y);
+            if (rows.size === 2) { expect(geometry[1].y).toBe(geometry[2].y); expect(geometry[3].y).toBe(geometry[5].y); }
+            else { expect(geometry[2].y).toBe(geometry[3].y); expect(geometry[4].y).toBe(geometry[5].y); }
             const textProblems = await tabs.evaluateAll(nodes => nodes.flatMap(node => {
               const box = node.getBoundingClientRect(), text = node.firstChild, range = document.createRange(), lines = new Map(), problems = [];
               for (let i = 0; i < text.length; i++) {
@@ -515,12 +581,14 @@ test('responsive layouts, keyboard selection, localization and themes', async ({
         const selected = page.getByRole('tab', { name: nutrition });
         await expect(selected).toHaveAttribute('aria-selected', 'true'); await expect(selected).toBeFocused();
         expect(await selected.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe('none');
-        await expect(page.getByRole('tabpanel', { name: nutrition }).locator('.baby-care__statistics')).toContainText(locale === 'de' ? 'Nur erfasste Ereignisse' : 'Recorded events only');
-        const panel = page.getByRole('tabpanel', { name: nutrition });
-        await panel.getByRole('button', { name: locale === 'de' ? 'Woche' : 'Week', exact: true }).click();
+        await expect(page.getByRole('tabpanel', { name: nutrition }).locator('.baby-care__statistics .baby-care__metrics')).toBeVisible();
+        const panel = await statisticsPanel(page, nutrition, locale === 'de');
+        await page.getByRole('tabpanel', { name: locale === 'de' ? 'Statistik' : 'Statistics', exact: true }).getByRole('button', { name: locale === 'de' ? 'Woche' : 'Week', exact: true }).click();
         const expectedDate = await page.evaluate(lang => new Intl.DateTimeFormat(lang, { dateStyle: 'medium' }).format(new Date('2020-03-23T00:00:00+01:00')), locale);
-        const expectedWeekday = await page.evaluate(lang => new Intl.DateTimeFormat(lang, { weekday: 'short' }).format(new Date('2020-03-23T00:00:00+01:00')), locale);
-        await expect(panel.locator('.baby-care__week-label').first()).toHaveText(expectedWeekday);
+        const weekday = panel.locator('.baby-care__line-labels > .baby-care__weekday').first();
+        await expect(weekday).toBeVisible();
+        const compact = await weekday.locator('.baby-care__weekday--compact').isVisible();
+        await expect(weekday.locator(compact ? '.baby-care__weekday--compact' : '.baby-care__weekday--normal')).toHaveText(locale === 'de' || compact ? 'Mo' : 'Mon');
         await expect(panel.locator('.baby-care__week-comparison li').first()).toContainText(expectedDate);
         await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
@@ -575,42 +643,76 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
     const data = { ...event, id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`, childId: child.id, notes: '' };
     expect((await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data })).status()).toBe(201);
   }
-  await useSession(page, admin, 'en', 'light', 'de-DE');
-  const nutrition = await tab(page, 'Nutrition');
+  // Berlin week containing the DST transition. Counts are derived independently from the fixture above.
+  const expectedWeek = [
+    { date:'2020-03-23', weekday:'Monday', status:'past', total:2 },
+    { date:'2020-03-24', weekday:'Tuesday', status:'past', total:1 },
+    { date:'2020-03-25', weekday:'Wednesday', status:'past', total:2 },
+    { date:'2020-03-26', weekday:'Thursday', status:'past', total:1 },
+    { date:'2020-03-27', weekday:'Friday', status:'past', total:2 },
+    { date:'2020-03-28', weekday:'Saturday', status:'current', total:1 },
+    { date:'2020-03-29', weekday:'Sunday', status:'future', total:0 },
+  ];
+  const weekBoundaries = ['2020-03-22T23:00:00.000Z','2020-03-23T23:00:00.000Z','2020-03-24T23:00:00.000Z','2020-03-25T23:00:00.000Z','2020-03-26T23:00:00.000Z','2020-03-27T23:00:00.000Z','2020-03-28T23:00:00.000Z','2020-03-29T22:00:00.000Z'];
+  const query = new URLSearchParams(); for (const boundary of weekBoundaries) query.append('boundary', boundary);
+  const weekResponse = await admin.get(`${prefix}/statistics?${query}`); expect(weekResponse.status()).toBe(200);
+  const week = await weekResponse.json();
+  expect(week.days.map(day => day.from)).toEqual(weekBoundaries.slice(0,-1));
+  expect(week.days.map(day => day.diapers.total)).toEqual(expectedWeek.map(day => day.total));
+  await useSession(page, admin, 'en', 'light', 'de-DE', true);
+  const nutrition = await statisticsPanel(page, 'Nutrition');
   const nutritionStats = nutrition.locator('.baby-care__statistics');
   await expect(nutritionStats).toContainText('90 ml');
   await expect(nutritionStats).toContainText('Duration unknown: 1');
-  await nutrition.getByRole('button', { name: 'Week', exact: true }).click();
+  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByRole('button', { name: 'Week', exact: true }).click();
+  const statisticsControls = page.getByRole('tabpanel', { name: 'Statistics', exact: true });
+  await expect(statisticsControls.getByRole('button', { name: 'Next period' })).toBeDisabled();
+  await expect(statisticsControls.locator('.baby-care__period-label')).toContainText('2020');
+  await expect(nutritionStats.locator('.baby-care__week-comparison').first().getByText('Exact values')).toBeVisible();
   await expect(nutritionStats.locator('.baby-care__week-comparison').first().locator('li')).toHaveCount(7);
   await expect(nutritionStats).toContainText('585 ml');
   await expect(nutritionStats.locator('.baby-care__week-comparison').first()).toContainText('135 ml');
-  await expect(nutritionStats.locator('.baby-care__week-chart').first()).toHaveAttribute('aria-hidden', 'true');
-  const bottleHeights = await nutritionStats.locator('.baby-care__week-chart').first().locator('.baby-care__week-bar--nutrition').evaluateAll(nodes => nodes.map(node => parseFloat(node.style.height)));
+  await expect(nutritionStats.locator('.baby-care__line-chart svg').first()).toHaveAttribute('aria-hidden', 'true');
+  const bottleHeights = await nutritionStats.locator('.baby-care__line-chart').first().locator('.baby-care__line-marker').evaluateAll(nodes => nodes.map(node => parseFloat(node.style.top)));
   expect(new Set(bottleHeights).size).toBeGreaterThan(3);
-  const diapers = await tab(page, 'Diapers');
+  const diapers = await statisticsPanel(page, 'Diapers');
   await expect(diapers.locator('.baby-care__statistics')).toContainText('Total: 9');
   await expect(diapers.locator('.baby-care__statistics')).toContainText('Both: 2');
-  await expect(diapers.locator('.baby-care__week-stack .baby-care__week-bar--both')).toHaveCount(7);
+  const diaperPoints = diapers.locator('.baby-care__line-point');
+  const recordedDays = expectedWeek.filter(day => day.status !== 'future' && day.total > 0);
+  await expect(diaperPoints).toHaveCount(recordedDays.length);
+  for (const [index, day] of recordedDays.entries()) {
+    const formatted = await page.evaluate(value => new Intl.DateTimeFormat('en', { dateStyle:'medium', timeZone:'Europe/Berlin' }).format(new Date(`${value}T12:00:00Z`)), day.date);
+    const text = await diaperPoints.nth(index).getAttribute('aria-label');
+    expect(text).toContain(`${day.weekday}, ${formatted}:`);
+    expect(text).toContain(`Total: ${day.total}`);
+  }
+  await expect(diapers.locator('.baby-care__weekday[data-future="true"]')).toHaveCount(1);
+  await expect(diapers.locator('.baby-care__weekday[data-future="true"]')).toHaveAttribute('aria-label','Sunday');
+  await expect(diapers.locator('.baby-care__week-comparison li').last()).toContainText('Future');
   await expect(diapers.locator('.baby-care__week-comparison li')).toHaveCount(7);
   await expect(diapers.locator('.baby-care__week-comparison')).toContainText('Total: 2');
-  const sleep = await tab(page, 'Sleep');
-  await expect(sleep.locator('.baby-care__statistics-day li').filter({ hasText: 'Derived wake interval' }).first()).toBeVisible();
+  const sleep = await statisticsPanel(page, 'Sleep');
+  await expect(sleep.locator('.baby-care__statistics-day li').filter({ hasText: 'Derived wake interval' }).first()).toHaveCount(1);
   await expect(sleep.locator('.baby-care__statistics-day')).toHaveCount(7);
-  await expect(sleep.locator('.baby-care__week-comparison')).toContainText('120 min');
-  await sleep.getByRole('button', { name: 'Day', exact: true }).click();
-  await sleep.getByLabel('Statistics date').fill('2020-03-29');
+  await expect(sleep.locator('.baby-care__week-comparison')).toContainText('2 hr');
+  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByRole('button', { name: 'Day', exact: true }).click();
+  await page.clock.setFixedTime(new Date('2020-03-30T12:00:00Z'));
+  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).locator('.baby-care__period-picker summary').click();
+  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByLabel('Statistics date').fill('2020-03-29');
   const dstAxis = sleep.locator('.baby-care__timeline-axis');
   await expect(dstAxis).toContainText('GMT+1');
   await expect(dstAxis).toContainText('GMT+2');
   for (const width of [320, 390]) { await page.setViewportSize({ width, height: 900 }); await assertTimelineGeometry(dstAxis, false); }
-  await sleep.getByLabel('Statistics date').fill('2020-03-28');
-  await expect(sleep.locator('.baby-care__statistics-day li').filter({ hasText: 'Derived wake interval' }).first()).toBeVisible();
+  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByLabel('Statistics date').fill('2020-03-28');
+  await expect(sleep.locator('.baby-care__statistics-day li').filter({ hasText: 'Derived wake interval' }).first()).toHaveCount(1);
   await expect(sleep.locator('.baby-care__timeline-axis')).not.toContainText('GMT');
+  await page.clock.setFixedTime(new Date('2020-03-28T12:00:00Z'));
   for (const width of [320, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     for (const name of ['Nutrition', 'Sleep', 'Diapers']) {
-      const panel = await tab(page, name);
-      await expect(panel.locator('.baby-care__statistics')).toContainText('Recorded events only');
+      const panel = await statisticsPanel(page, name);
+      await expect(panel.locator('.baby-care__statistics .baby-care__metrics')).toBeVisible();
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
       await testInfo.attach(`statistics-${name.toLowerCase()}-${width}-candidate`, { body: await page.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png' });
     }
@@ -618,40 +720,32 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
   for (const [width, mode] of [[320, 'Day'], [390, 'Week'], [768, 'Day'], [1280, 'Week']]) {
     await page.setViewportSize({ width, height: 900 });
     const tabs = page.locator('.baby-care__tabs').getByRole('tab');
-    await expect(tabs).toHaveCount(5);
+    await expect(tabs).toHaveCount(6);
     const positions = await tabs.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().top)));
-    if (width <= 390) expect(new Set(positions).size).toBeLessThanOrEqual(2);
+    if (width <= 390) expect(new Set(positions).size).toBeLessThanOrEqual(3);
     for (const name of ['Nutrition', 'Sleep', 'Diapers']) {
-      const panel = await tab(page, name);
-      const selected = panel.getByRole('button', { name: mode, exact: true });
+      const panel = await statisticsPanel(page, name);
+      const selected = page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByRole('button', { name: mode, exact: true });
       await selected.click(); await expect(selected).toHaveAttribute('aria-pressed', 'true');
       const stats = panel.locator('.baby-care__statistics');
-      await expect(stats).toContainText('Recorded events only');
+      await expect(stats.locator('.baby-care__metrics')).toBeVisible();
       const target = name === 'Sleep' ? stats.locator('.baby-care__statistics-day').nth(mode === 'Week' ? 5 : 0) : stats.locator('.baby-care__statistics-summary');
       if (name === 'Sleep') {
-        await expect(target.locator('li').filter({ hasText: 'Derived wake interval' }).first()).toBeVisible();
+        await expect(target.locator('li').filter({ hasText: 'Derived wake interval' }).first()).toHaveCount(1);
         await expect(target.locator('.baby-care__timeline-sleep').first()).toBeVisible();
         await expect(target.locator('.baby-care__timeline-wake').first()).toBeVisible();
         if (width <= 390) await assertTimelineGeometry(target.locator('.baby-care__timeline-axis'), true);
       }
       if (width <= 390) {
-        await panel.getByRole('button', { name: 'Week', exact: true }).click();
-        for (const chart of await stats.locator('.baby-care__week-chart').all()) await assertWeekGeometry(chart);
+        await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByRole('button', { name: 'Week', exact: true }).click();
+        for (const chart of await stats.locator('.baby-care__line-chart').all()) await assertWeekGeometry(chart);
         if (mode === 'Day') await selected.click();
       }
-      await target.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
-      await expect.poll(async () => {
-        const box = await target.boundingBox(), nav = width < 1024 ? await page.locator('.nav-bottom').boundingBox() : null;
-        return !!box && box.y >= 0 && box.y + box.height <= (nav?.y ?? 900);
-      }, { message: 'the full statistics region is visible above the mobile navigation' }).toBe(true);
+      await assertStatisticsReachable(page, target, width);
       await testInfo.attach(`statistics-detail-${name.toLowerCase()}-${mode.toLowerCase()}-${width}-en-light`, { body: await target.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
       if (mode === 'Week') {
         const chart = stats.locator('.baby-care__week-comparison').first();
-        await chart.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
-        await expect.poll(async () => {
-          const box = await chart.boundingBox(), nav = width < 1024 ? await page.locator('.nav-bottom').boundingBox() : null;
-          return !!box && box.y >= 0 && box.y + box.height <= (nav?.y ?? 900);
-        }, { message: 'the weekly chart and its text values are visible above navigation' }).toBe(true);
+        await assertStatisticsReachable(page, chart, width);
         await testInfo.attach(`statistics-chart-${name.toLowerCase()}-week-${width}-en-light`, { body: await chart.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
       }
     }
@@ -671,24 +765,20 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
   await page.clock.setFixedTime(new Date(realNow)); await page.reload();
   const overview = await tab(page, 'Overview');
   await expect(overview.locator('.baby-care__metric-value').first()).toContainText(/\bhr\b/i);
-  await expect(overview.locator('.baby-care__metric-value').nth(1)).toContainText(/\bday/i);
+  await expect(overview.locator('.baby-care__metric-value').nth(1)).toHaveText('Not recorded');
   for (const width of [320, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     const panel = await tab(page, 'Overview'), stats = panel.locator('.baby-care__statistics');
-    await expect(stats).toContainText('Since the last recorded');
+    await expect(stats).toContainText('Total diaper changes');
     await testInfo.attach(`statistics-overview-${width}-candidate`, { body: await page.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png' });
-    await stats.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
-    await expect.poll(async () => {
-      const box = await stats.boundingBox(), nav = width < 1024 ? await page.locator('.nav-bottom').boundingBox() : null;
-      return !!box && box.y >= 0 && box.y + box.height <= (nav?.y ?? 900);
-    }, { message: 'the overview statistics are visible above navigation' }).toBe(true);
+    await assertStatisticsReachable(page, stats, width);
     await testInfo.attach(`statistics-detail-overview-current-${width}-en-light`, { body: await stats.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
   }
   await page.setViewportSize({ width: 320, height: 900 });
   const history = await tab(page, historyTabName);
   await history.getByLabel('Day', { exact: true }).fill('2020-03-28');
   await expect(history.locator('article')).toHaveCount(6);
-  const lastDelete = history.getByRole('button', { name: 'Delete', exact: true }).last();
+  const lastDelete = history.locator('article').last().getByRole('button', { name: /^Delete:/ });
   await lastDelete.evaluate(node => node.scrollIntoView({ block: 'end' }));
   await expect.poll(async () => {
     const button = await lastDelete.boundingBox(), nav = await page.locator('.nav-bottom__items').boundingBox();
@@ -706,7 +796,7 @@ test('statistics details in German dark theme show unknown duration and active s
   await page.setViewportSize({ width: 390, height: 900 });
   await expect(page.locator('html')).toHaveAttribute('lang', 'de');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  let panel = await tab(page, 'Ernährung');
+  let panel = await statisticsPanel(page, 'Ernährung', true);
   let stats = panel.locator('.baby-care__statistics');
   await expect(stats).toContainText('Dauer unbekannt: 1');
   await stats.scrollIntoViewIfNeeded();
@@ -719,12 +809,13 @@ test('statistics details in German dark theme show unknown duration and active s
   await page.reload();
   await expect(page.getByRole('tab', { name: 'Übersicht' })).toBeVisible();
   await expect(page.getByRole('tabpanel', { name: 'Übersicht' }).locator('.baby-care__metric-value').first()).toContainText('Std.');
-  panel = await tab(page, 'Schlaf'); stats = panel.locator('.baby-care__statistics');
+  panel = await statisticsPanel(page, 'Schlaf', true); stats = panel.locator('.baby-care__statistics');
   const activeDay = await page.evaluate(value => {
     const date = new Date(value), pad = number => String(number).padStart(2, '0');
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   }, active.startedAt);
-  await panel.getByLabel('Datum für Statistik').fill(activeDay);
+  await page.getByRole('tabpanel', { name: 'Statistik', exact: true }).locator('.baby-care__period-picker summary').click();
+  await page.getByRole('tabpanel', { name: 'Statistik', exact: true }).getByLabel('Datum für Statistik').fill(activeDay);
   await expect(stats).toContainText('Schlaf läuft');
   await expect(stats.locator('.baby-care__timeline-ongoing')).toBeVisible();
   await stats.scrollIntoViewIfNeeded();
@@ -759,7 +850,7 @@ test('capture unapproved visual candidates for views, forms and settings', async
     await page.setViewportSize({ width, height: 900 });
     for (const [tabName, name] of screenshotViews) {
       const panel = await tab(page, tabName);
-      if (tabName !== historyTabName) await expect(panel.locator('.baby-care__statistics')).not.toContainText('Loading');
+      if (tabName !== historyTabName && tabName !== 'Statistics') await expect(panel.locator('.baby-care__statistics')).not.toContainText('Loading');
       await candidate(screenshotName(name, width));
     }
     for (const [category, action, name] of screenshotForms) {
@@ -770,7 +861,7 @@ test('capture unapproved visual candidates for views, forms and settings', async
     await page.goto('/settings/modules/ext/baby-care');
     await expect(page.locator('.baby-care-settings')).toBeVisible(); await candidate(screenshotName(screenshotSettings, width));
     await page.goto('/m/baby-care'); await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
-    await expect(page.locator('.baby-care__status')).toHaveText('Up to date');
+    await expect(page.locator('.baby-care__status')).toHaveText('');
   }
   // Additional relative-time fixtures leave the fixed DST scenarios above untouched.
   const anchor = Math.floor(Date.now() / 60000) * 60000;
@@ -814,4 +905,151 @@ test('capture unapproved visual candidates for views, forms and settings', async
       await testInfo.attach(`food-desktop-${name === 'Übersicht' ? 'overview' : name === 'Ernährung' ? 'nutrition' : 'history'}-1280-de-dark`, { body: await dark.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
     }
   } finally { await german.close(); }
+});
+
+test('module asset responses retain full URL, status and body identity', async ({ page }, testInfo) => {
+  const expected = Object.fromEntries(await Promise.all(['index.js','style.css','summary.js','time.js'].map(async name => [name, createHash('sha256').update(await readFile(`modules/baby-care/${name}`)).digest('hex')])));
+  const responses=[], tasks=[];
+  page.on('response', response => {
+    const url=new URL(response.url());
+    const match=url.pathname.match(/^\/api\/v1\/modules\/assets\/baby-care\/(index\.js|style\.css|summary\.js|time\.js)$/);
+    if (!match) return;
+    tasks.push((async()=>{
+      const status=response.status(), body=status===200?await response.body():null;
+      responses.push({url:url.href,method:response.request().method(),status,name:match[1],sha256:body===null?null:createHash('sha256').update(body).digest('hex'),bytes:body?.length??null,contentLength:response.headers()['content-length']??null,cacheControl:response.headers()['cache-control']??null,serviceWorker:response.fromServiceWorker()});
+    })());
+  });
+  await useSession(page, admin);
+  await page.reload(); await expect(page.getByRole('tab',{name:'Overview',exact:true})).toBeVisible();
+  await Promise.all(tasks);
+  await testInfo.attach('module-asset-responses.json',{body:Buffer.from(JSON.stringify({expected,responses},null,2)),contentType:'application/json'});
+  for(const [name,hash] of Object.entries(expected)) {
+    const observed=responses.filter(response=>response.name===name);
+    expect(observed.length,`missing ${name}: ${JSON.stringify(responses)}`).toBeGreaterThan(0);
+    expect(observed.some(response=>response.status===200 && response.sha256===hash),`missing matching 200 for ${name}: ${JSON.stringify(observed)}`).toBe(true);
+    for(const response of observed) {
+      expect(response.method,JSON.stringify(response)).toBe('GET');
+      expect(response.serviceWorker,JSON.stringify(response)).toBe(false);
+      expect(response.status===304 || response.status===200 && response.sha256===hash,`unexpected asset response ${JSON.stringify(response)}`).toBe(true);
+    }
+  }
+});
+
+test('primary capture button states preserve contrast and disabled interaction', async ({ browser }) => {
+  for(const [locale,theme] of [['en','light'],['de','dark']]) {
+    const context=await browser.newContext({locale:locale==='de'?'de-DE':'en-US',timezoneId:'Europe/Berlin'});
+    try {
+      const page=await context.newPage(); await useSession(page,admin,locale,theme);
+      await page.locator('.baby-care__actions').getByRole('button',{name:locale==='de'?'Notiz':'Note',exact:true}).click();
+      const dialog=page.locator('.baby-care__capture'), notes=dialog.getByLabel(locale==='de'?'Notizen':'Notes',{exact:true});
+      await notes.fill(`Synthetic ${locale} button test`);
+      const primary=dialog.locator('button[type=submit]');
+      const readColors=()=>primary.evaluate(node=>({foreground:getComputedStyle(node).color,background:getComputedStyle(node).backgroundColor,opacity:Number(getComputedStyle(node).opacity)}));
+      const normal=await readColors(); expect(contrastRatio(normal.foreground,normal.background)).toBeGreaterThanOrEqual(4.5);
+      await primary.hover(); await primary.evaluate(async node=>{await Promise.all(node.getAnimations().filter(a=>a instanceof CSSTransition && a.transitionProperty==='background-color').map(a=>a.finished.catch(()=>{})));});
+      const hover=await readColors(); expect(contrastRatio(hover.foreground,hover.background)).toBeGreaterThanOrEqual(4.5); expect(relativeLuminance(hover.background)).toBeLessThan(relativeLuminance(normal.background));
+      await dialog.getByRole('button',{name:locale==='de'?'Abbrechen':'Cancel',exact:true}).focus(); await page.keyboard.press('Tab'); await expect(primary).toBeFocused();
+      expect(await primary.evaluate(node=>getComputedStyle(node).outlineStyle)).not.toBe('none');
+      let unblock, entered; const pending=new Promise(resolve=>{unblock=resolve;}), intercepted=new Promise(resolve=>{entered=resolve;});
+      await page.route('**/api/extensions/baby-care/events',async route=>{if(route.request().method()==='POST'){entered();await pending;} await route.continue();});
+      const submit=primary.click();
+      try { await intercepted; await expect(primary).toBeDisabled(); const disabled=await readColors(); expect(disabled.opacity).toBeLessThan(normal.opacity); }
+      finally { unblock(); }
+      await submit; await expect(dialog).toBeHidden();
+    } finally { await context.close(); }
+  }
+});
+
+test('polling shares caregiver changes and retains interaction state without overlapping refreshes', async ({ caregiverContexts }) => {
+  const first=await caregiverContexts.first.newPage(), second=await caregiverContexts.second.newPage();
+  const {token}=await (await admin.get(prefix+'/csrf')).json(), {child}=await (await admin.get(prefix+'/child')).json();
+  for(let i=0;i<15;i++) {
+    const event={id:`00000000-0000-4000-8000-${String(i+301).padStart(12,'0')}`,childId:child.id,type:'bottle',startedAt:`2020-03-28T08:${String(i).padStart(2,'0')}:00.000Z`,endedAt:null,details:{ml:50+i},notes:`Synthetic poll ${i}`};
+    expect((await admin.post(prefix+'/events',{headers:{'x-baby-care-csrf':token},data:event})).status()).toBe(201);
+  }
+  await useSession(first,admin); await useSession(second,member);
+  const history=await tab(second,historyTabName); await history.getByLabel('Category').selectOption('bottle');
+  const original=history.locator('article').filter({hasText:'Synthetic poll 14'}); await expect(original).toHaveCount(1);
+  await original.evaluate(node=>{window.__pollOriginal=node;});
+  await original.getByRole('button',{name:/^Edit:/}).focus();
+  await second.evaluate(()=>{const main=document.querySelector('#main-content');main.scrollTop=main.scrollHeight/2;});
+  const initialScroll=await second.locator('#main-content').evaluate(node=>node.scrollTop);
+  let release, entered, calls=0;
+  const gate=new Promise(resolve=>{release=resolve;}), firstRequest=new Promise(resolve=>{entered=resolve;});
+  const hold=async route=>{calls++;if(calls===1){entered();await gate;}await route.continue();};
+  await second.route('**/api/extensions/baby-care/csrf',hold);
+  try {
+    await second.clock.fastForward(30000); await firstRequest;
+    await second.clock.fastForward(30000); expect(calls,'an in-flight refresh must not start another').toBe(1);
+    const histories=[];
+    const onResponse=response=>{if(response.url().includes('/api/extensions/baby-care/events?') && response.status()===200) histories.push(response);};
+    second.on('response',onResponse); release();
+    await expect.poll(()=>calls,{message:'queued refresh starts after the first completes'}).toBe(2);
+    await expect.poll(()=>histories.length,{message:'both refreshes complete history and today requests'}).toBeGreaterThanOrEqual(4);
+    await Promise.all(histories.map(response=>response.finished())); second.off('response',onResponse);
+    await expect(original).toHaveCount(1);
+    expect(await original.evaluate(node=>node===window.__pollOriginal),'unchanged history card is retained').toBe(true);
+    await expect(original.getByRole('button',{name:/^Edit:/})).toBeFocused();
+    expect(await second.locator('#main-content').evaluate(node=>node.scrollTop)).toBe(initialScroll);
+    await expect(history.getByLabel('Category')).toHaveValue('bottle');
+  } finally { release(); await second.unroute('**/api/extensions/baby-care/csrf',hold); }
+  await second.locator('.baby-care__actions').getByRole('button',{name:'Note',exact:true}).click();
+  const draft=second.locator('.baby-care__capture'), notes=draft.getByLabel('Notes',{exact:true});
+  await notes.fill('Synthetic unsaved caregiver draft'); await notes.focus();
+  const draftScroll=await second.locator('#main-content').evaluate(node=>node.scrollTop);
+  const form=await capture(first,'Nutrition','Bottle'); await form.getByLabel('Consumed volume (ml)').fill('75'); await form.getByLabel('Notes (optional)').fill('Synthetic shared poll update'); await save(form);
+  await second.clock.fastForward(30000);
+  await expect(history.locator('article').filter({hasText:'Synthetic shared poll update'})).toHaveCount(1);
+  await expect(draft).toBeVisible(); await expect(notes).toHaveValue('Synthetic unsaved caregiver draft'); await expect(notes).toBeFocused();
+  await expect(history.getByLabel('Category')).toHaveValue('bottle');
+  expect(await second.locator('#main-content').evaluate(node=>node.scrollTop)).toBe(draftScroll);
+  second.once('dialog',dialog=>dialog.accept()); await draft.getByRole('button',{name:'Cancel',exact:true}).click();
+  await second.evaluate(()=>{window.__uxTeardownSentinel=true;});
+  await second.locator('.nav-sidebar').getByRole('link',{name:'Overview',exact:true}).click();
+  await expect(second.locator('.baby-care')).toHaveCount(0);
+  expect(await second.evaluate(()=>window.__uxTeardownSentinel),'navigation remains in the same SPA document').toBe(true);
+  let afterUnmount=0; const count=request=>{if(new URL(request.url()).pathname.startsWith('/api/extensions/baby-care/')) afterUnmount++;};
+  second.on('request',count); await second.clock.fastForward(60000); second.off('request',count);
+  expect(afterUnmount,'module teardown stops polling').toBe(0);
+});
+
+test('sleep timeline preserves recorded, derived, active and unknown visual semantics', async ({ page }) => {
+  const {token}=await (await admin.get(prefix+'/csrf')).json(), {child}=await (await admin.get(prefix+'/child')).json();
+  for(const event of [
+    {id:'00000000-0000-4000-8000-000000000401',childId:child.id,type:'sleep',startedAt:'2020-03-28T07:00:00.000Z',endedAt:'2020-03-28T08:00:00.000Z',details:{},notes:''},
+    {id:'00000000-0000-4000-8000-000000000402',childId:child.id,type:'sleep',startedAt:'2020-03-28T09:00:00.000Z',endedAt:null,details:{},notes:''},
+  ]) expect((await admin.post(prefix+'/events',{headers:{'x-baby-care-csrf':token},data:event})).status()).toBe(201);
+  await useSession(page,admin);
+  const region=await statisticsPanel(page,'Sleep'), timeline=region.locator('.baby-care__timeline');
+  for(const kind of ['sleep','wake','ongoing']) await expect(timeline.locator(`.baby-care__timeline-${kind}`)).toBeVisible();
+  const appearance=await timeline.evaluate(node=>{
+    const css=kind=>getComputedStyle(node.querySelector('.baby-care__timeline-'+kind));
+    return {background:getComputedStyle(node).backgroundImage,sleep:css('sleep').backgroundColor,wake:css('wake').backgroundColor,ongoing:css('ongoing').backgroundColor,ongoingBorder:css('ongoing').borderInlineEndStyle};
+  });
+  expect(appearance.background).toContain('repeating-linear-gradient');
+  expect(appearance.sleep).toBe('rgb(145, 184, 223)'); expect(appearance.ongoing).toBe(appearance.sleep);
+  expect(appearance.wake).toBe('rgb(242, 210, 140)'); expect(appearance.ongoingBorder).toBe('dashed');
+  const legend=region.locator('.baby-care__legend');
+  for(const text of ['Recorded sleep','Sleep in progress','Derived wake interval','Unknown period']) await expect(legend).toContainText(text);
+  await region.locator('.baby-care__statistics-day details summary').click();
+  await expect(region.locator('.baby-care__statistics-day li').filter({hasText:'Derived wake interval'})).toHaveCount(1);
+});
+
+test('a delayed pre-write refresh cannot replace a newer local write', async ({ page }) => {
+  await useSession(page,admin); await tab(page,historyTabName);
+  let release, entered, held=false;
+  const gate=new Promise(resolve=>{release=resolve;}), ready=new Promise(resolve=>{entered=resolve;});
+  const hold=async route=>{
+    if(!held) { held=true; const stale=await route.fetch(); entered(); await gate; await route.fulfill({response:stale}); }
+    else await route.continue();
+  };
+  await page.route('**/api/extensions/baby-care/events/latest',hold);
+  try {
+    await page.clock.fastForward(30000); await ready;
+    const form=await capture(page,'Nutrition','Bottle');
+    await form.getByLabel('Consumed volume (ml)').fill('85'); await form.getByLabel('Notes (optional)').fill('Synthetic newer local write'); await save(form);
+    release();
+    const card=await eventCard(page,'Synthetic newer local write'); await expect(card).toContainText('85 ml');
+    await page.clock.fastForward(30000); await expect(card).toHaveCount(1); await expect(card).toContainText('85 ml');
+  } finally { release(); await page.unroute('**/api/extensions/baby-care/events/latest',hold); }
 });

@@ -12,7 +12,8 @@ export async function render(container, { section } = {}) {
   const description = document.createElement('p'); description.textContent = label('settingsDescription');
   const status = document.createElement('p'); status.setAttribute('role', 'status'); status.textContent = label('loading');
   const button = document.createElement('button'); button.type = 'button'; button.hidden = true;
-  panel.append(heading, description, status, button); container.replaceChildren(stylesheet, panel);
+  const timeZone = document.createElement('p'); timeZone.textContent = `${label('timeZone')}: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
+  panel.append(heading, description, timeZone, status, button); container.replaceChildren(stylesheet, panel);
   let actor = null, child = null;
   async function request(path, options = {}) {
     const response = await fetch(prefix + path, { credentials: 'same-origin', cache: 'no-store', ...options });

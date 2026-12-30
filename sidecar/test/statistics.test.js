@@ -9,6 +9,20 @@ const now = Date.parse('2026-03-29T12:00:00Z');
 const bounds = ['2026-03-28T23:00:00Z', '2026-03-29T22:00:00Z'];
 const make = (n, type, startedAt, endedAt, details) => ({ id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, childId: 1, type, startedAt, endedAt, details, notes: '' });
 
+test('statistics distinguish an explicitly zero-length sleep from an empty day', () => {
+  const store = openStore(':memory:', { now: () => now });
+  try {
+    assert.equal(store.statistics(bounds).days[0].sleep.completedCount, 0);
+    store.create(make(99, 'sleep', '2026-03-29T08:00:00Z', '2026-03-29T08:00:00Z', {}), 1);
+    const sleep = store.statistics(bounds).days[0].sleep;
+    assert.equal(sleep.completedCount, 1); assert.equal(sleep.completedMs, 0);
+    store.remove('00000000-0000-4000-8000-000000000099', 1);
+    assert.equal(store.statistics(bounds).days[0].sleep.completedCount, 0);
+    store.create(make(100, 'sleep', '2026-03-29T09:00:00Z', null, {}), 1);
+    assert.equal(store.statistics(bounds).days[0].sleep.completedCount, 0, 'a running timer is not a completed zero-duration event');
+  } finally { store.close(); }
+});
+
 test('historical decimal quantities have exact daily and period sums without binary artifacts', () => {
   const tiny = new DecimalSum(); tiny.add(Number.MIN_VALUE); assert.equal(Number(tiny.toString()), Number.MIN_VALUE);
   const db = new DatabaseSync(':memory:');

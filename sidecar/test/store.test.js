@@ -2,12 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { openStore } from '../src/store.js';
+import { openStore, validateEvent } from '../src/store.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 
 const event = { id: '00000000-0000-4000-8000-000000000001', childId: 1, type: 'sleep', startedAt: '2026-03-29T00:30:00Z', endedAt: null, details: {}, notes: '' };
 const options = { now: () => Date.parse('2027-01-01T00:00:00Z') };
+test('completed sleep with a future end is rejected and accepted once the end is past', () => {
+  const sleep = { ...event, startedAt: '2026-12-29T20:00:00Z', endedAt: '2026-12-29T22:10:00Z' };
+  assert.throws(() => validateEvent(sleep, Date.parse('2026-12-29T21:30:00Z')), { code: 'invalid_input' });
+  assert.equal(validateEvent(sleep, Date.parse('2026-12-29T22:11:00Z')).endedAt, '2026-12-29T22:10:00.000Z');
+  assert.throws(() => validateEvent({ ...sleep, endedAt: '2026-12-29T19:00:00Z' }, Date.parse('2026-12-29T22:11:00Z')), { code: 'invalid_input' });
+});
 test('small food quantities and aggregates remain unchanged through correction', () => {
   const dir = mkdtempSync(join(process.cwd(), '.baby-store-'));
   const path = join(dir, 'test.sqlite');

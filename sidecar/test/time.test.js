@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boundaries, fromLocal, sameLocal, localInput, periodBoundaries, elapsedParts, timelineTicks, hasOffsetTransition } from '../../modules/baby-care/time.js';
+import { boundaries, fromLocal, sameLocal, localInput, periodBoundaries, elapsedParts, formatDuration, timelineTicks, hasOffsetTransition } from '../../modules/baby-care/time.js';
+
+test('duration formatting keeps nonzero days, hours and minutes in the application locale', () => {
+  for (const [locale, expected] of [['de', ['0 Min.', '59 Min.', '1 Std.', '1 Std. 5 Min.', '1 Tg. 1 Min.']], ['en', ['0 min', '59 min', '1 hr', '1 hr 5 min', '1 day 1 min']]]) {
+    assert.deepEqual([0, 59, 60, 65, 1441].map(minutes => formatDuration(minutes * 60000, locale)), expected);
+  }
+  assert.throws(() => formatDuration(NaN, 'en'), /invalid_time/);
+});
 
 test('elapsed durations use minutes, hours and days without rounding up', () => {
   assert.deepEqual(elapsedParts(59 * 60000), [['minute', 59]]);
