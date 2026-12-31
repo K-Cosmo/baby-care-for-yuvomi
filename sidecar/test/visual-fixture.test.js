@@ -2,8 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { openStore } from '../src/store.js';
 import { visualEvents, referenceInstant } from '../../browser-tests/fixtures/visual-data.js';
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const visualClock = fileURLToPath(new URL('../../browser-tests/visual-clock.js', import.meta.url));
+const sidecarEntry = fileURLToPath(new URL('../src/server.js', import.meta.url));
 
 test('visual fixture is deterministic, bounded and matches independent weekly totals', () => {
   const now = Date.parse(referenceInstant), rows = visualEvents(1);
@@ -24,7 +29,7 @@ test('visual fixture is deterministic, bounded and matches independent weekly to
 });
 
 test('visual clock rejects execution outside the isolated sidecar', () => {
-  const result = spawnSync(process.execPath, ['--import', './browser-tests/visual-clock.js', '-e', 'throw Error("should not execute")'], { cwd: process.cwd(), env: { ...process.env, DATA_PATH: '/tmp/not-an-isolated-database' }, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['--import', visualClock, '-e', 'throw Error("should not execute")'], { cwd: root, env: { ...process.env, DATA_PATH: '/tmp/not-an-isolated-database' }, encoding: 'utf8' });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Visual clock requires the isolated test sidecar/);
   assert.doesNotMatch(result.stderr, /should not execute/);
@@ -33,7 +38,7 @@ test('visual clock rejects execution outside the isolated sidecar', () => {
 test('visual clock recognizes Node’s absolute sidecar entrypoint before validating its temporary directory', () => {
   const dir = `/tmp/baby-care-qualification.${randomBytes(4).toString('hex')}/data`;
   const env = { ...process.env, DATA_PATH: `${dir}/baby-care.sqlite`, HOST: '127.0.0.1', PORT: '13001', YUVOMI_INTERNAL_URL: 'http://127.0.0.1:13000', ALLOWED_ORIGIN: 'http://127.0.0.1:13002' };
-  const result = spawnSync(process.execPath, ['--import', './browser-tests/visual-clock.js', 'sidecar/src/server.js'], { cwd: process.cwd(), env, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['--import', visualClock, sidecarEntry], { cwd: root, env, encoding: 'utf8' });
   assert.notEqual(result.status, 0);
   assert.doesNotMatch(result.stderr, /Visual clock requires the isolated test sidecar/);
   assert.match(result.stderr, /ENOENT/);
