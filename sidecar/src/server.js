@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { identity } from './auth.js';
+import { identity, familyMembers, historicalUsers } from './auth.js';
 import { openStore } from './store.js';
 
 const PREFIX = '/api/extensions/baby-care';
@@ -71,7 +71,7 @@ export function createApp({ yuvomiUrl, fetchImpl = fetch, dataPath, allowedOrigi
     }
     if (!withinRate(req.socket?.remoteAddress ?? 'unknown')) return send(res, 429, { error: 'rate_limited' });
     const eventMatch = path.match(/^\/api\/extensions\/baby-care\/events\/([0-9a-f-]{36})$/);
-    const known = [PREFIX + '/status', PREFIX + '/csrf', PREFIX + '/child', PREFIX + '/events', PREFIX + '/events/active', PREFIX + '/events/latest', PREFIX + '/statistics'].includes(path) || eventMatch;
+    const known = [PREFIX + '/status', PREFIX + '/csrf', PREFIX + '/children', PREFIX + '/members', PREFIX + '/events', PREFIX + '/events/active', PREFIX + '/events/latest', PREFIX + '/statistics'].includes(path) || eventMatch;
     if (!known) return send(res, 404, { status: 'not_found' });
     if (path === PREFIX + '/status' && req.method !== 'GET') { res.setHeader('Allow', 'GET'); return send(res, 405, { status: 'method_not_allowed' }); }
     const actor = await identity(req.headers.cookie, upstream, fetchImpl);
@@ -93,33 +93,66 @@ export function createApp({ yuvomiUrl, fetchImpl = fetch, dataPath, allowedOrigi
       if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') return send(res, 400, { error: 'invalid_input' });
     }
     try {
+      const members = async () => {
+        const result = await familyMembers(actor.cookie, upstream, fetchImpl);
+        if (!result) throw Object.assign(new Error('upstream_unavailable'), { code: 'upstream_unavailable' });
+        return result;
+      };
+      const queryChild = () => {
+        const ids = url.searchParams.getAll('childId');
+        if (ids.length !== 1 || !/^[1-9]\d*$/.test(ids[0]) || !Number.isSafeInteger(Number(ids[0]))) throw Object.assign(new Error('invalid_input'), { code: 'invalid_input' });
+        const value = store.child(Number(ids[0]));
+        if (!value) throw Object.assign(new Error('not_found'), { code: 'not_found' });
+        return value;
+      };
+      const writableChild = async childId => {
+        if (!Number.isSafeInteger(childId) || childId < 1) throw Object.assign(new Error('invalid_input'), { code: 'invalid_input' });
+        const child = store.child(childId);
+        if (!child) throw Object.assign(new Error('not_found'), { code: 'not_found' });
+        if (!(await members()).some(member => member.id === child.yuvomiUserId)) throw Object.assign(new Error('inactive_child'), { code: 'inactive_child' });
+        return child;
+      };
       if (path === PREFIX + '/statistics' && req.method === 'GET') {
-        if ([...url.searchParams.keys()].some(key => key !== 'boundary')) return send(res, 400, { error: 'invalid_input' });
+        if ([...url.searchParams.keys()].some(key => !['boundary', 'childId'].includes(key))) return send(res, 400, { error: 'invalid_input' });
+        const child = queryChild();
         const boundaries = url.searchParams.getAll('boundary');
         if (boundaries.length < 2 || boundaries.length > 8) return send(res, 400, { error: 'invalid_input' });
-        return send(res, 200, store.statistics(boundaries));
+        return send(res, 200, store.statistics(child.id, boundaries));
       }
       let body;
       if (mutation) {
         body = await readJson(req);
         if (!body || typeof body !== 'object' || Array.isArray(body)) return send(res, 400, { error: 'invalid_input' });
       }
-      if (path === PREFIX + '/child') {
-        if (req.method === 'GET') return send(res, 200, { child: store.child() });
+      if (path === PREFIX + '/members' && req.method === 'GET') {
+        if (!actor.admin || actor.level !== 'write') return send(res, 403, { error: 'forbidden' });
+        return send(res, 200, { members: await members() });
+      }
+      if (path === PREFIX + '/children') {
+        if (req.method === 'GET') {
+          const family = await members();
+          const children = store.children();
+          const history = children.some(child => !family.some(member => member.id === child.yuvomiUserId)) ? await historicalUsers(actor.cookie, upstream, fetchImpl) : null;
+          return send(res, 200, { children: children.map(child => ({ ...child, member: family.find(member => member.id === child.yuvomiUserId) ?? null, historicalName: history?.find(user => user.id === child.yuvomiUserId)?.displayName ?? null })) });
+        }
         if (!actor.admin) return send(res, 403, { error: 'forbidden' });
-        if (req.method === 'POST') return send(res, 201, { child: store.createChild() });
-        if (req.method === 'DELETE') { if (!Number.isSafeInteger(body.childId) || body.childId < 1) return send(res, 400, { error: 'invalid_input' }); store.removeChild(body.childId); return send(res, 200, { status: 'deleted' }); }
+        if (req.method === 'POST') {
+          if (Object.keys(body).length !== 1 || !Number.isSafeInteger(body.yuvomiUserId) || body.yuvomiUserId < 1) return send(res, 400, { error: 'invalid_input' });
+          if (!(await members()).some(member => member.id === body.yuvomiUserId)) return send(res, 400, { error: 'invalid_input' });
+          return send(res, 201, { child: store.createChild(body.yuvomiUserId) });
+        }
+        if (req.method === 'DELETE') { if (Object.keys(body).length !== 1 || !Number.isSafeInteger(body.childId) || body.childId < 1) return send(res, 400, { error: 'invalid_input' }); await members(); store.removeChild(body.childId); return send(res, 200, { status: 'deleted' }); }
       }
       if (path === PREFIX + '/events/active' && req.method === 'GET') {
-        const child = store.child(); return send(res, 200, { events: child ? store.active(child.id) : [] });
+        const child = queryChild(); return send(res, 200, { events: store.active(child.id) });
       }
       if (path === PREFIX + '/events/latest' && req.method === 'GET') {
-        const child = store.child(); return send(res, 200, { events: child ? store.latest(child.id) : [] });
+        const child = queryChild(); return send(res, 200, { events: store.latest(child.id) });
       }
       if (path === PREFIX + '/events') {
-        if (req.method === 'POST') return send(res, 201, { event: store.create(body, actor.userId) });
+        if (req.method === 'POST') { await writableChild(body.childId); return send(res, 201, { event: store.create(body, actor.userId) }); }
         if (req.method === 'GET') {
-          const child = store.child();
+          const child = queryChild();
           const cursor = url.searchParams.has('cursorAt') ? { startedAt: url.searchParams.get('cursorAt'), id: url.searchParams.get('cursorId') } : null;
           const events = child ? store.history(child.id, url.searchParams.get('from'), url.searchParams.get('to'), cursor) : [];
           const more = events.length > 100; if (more) events.pop();
@@ -128,11 +161,11 @@ export function createApp({ yuvomiUrl, fetchImpl = fetch, dataPath, allowedOrigi
           return send(res, 200, { events, next: more ? { startedAt: last.startedAt, id: last.id } : null, sleepNeighbors });
         }
       }
-      if (eventMatch && req.method === 'PATCH') return send(res, 200, { event: store.update(eventMatch[1], body.revision, body.event) });
-      if (eventMatch && req.method === 'DELETE') { store.remove(eventMatch[1], body.revision); return send(res, 200, { status: 'deleted' }); }
+      if (eventMatch && req.method === 'PATCH') { await writableChild(body.event?.childId); return send(res, 200, { event: store.update(body.event.childId, eventMatch[1], body.revision, body.event) }); }
+      if (eventMatch && req.method === 'DELETE') { await writableChild(body.childId); store.remove(body.childId, eventMatch[1], body.revision); return send(res, 200, { status: 'deleted' }); }
       return send(res, 405, { error: 'method_not_allowed' });
     } catch (error) {
-      const status = { invalid_input: 400, not_found: 404, conflict: 409, stale_revision: 409, active_timer: 409, overlap: 409, too_large: 413 }[error.code] ?? 500;
+      const status = { invalid_input: 400, not_found: 404, conflict: 409, stale_revision: 409, active_timer: 409, overlap: 409, too_large: 413, inactive_child: 409, upstream_unavailable: 502 }[error.code] ?? 500;
       return send(res, status, { error: status === 500 ? 'internal_error' : error.code });
     }
   });

@@ -14,7 +14,7 @@ test('browser preflight rejects a missing lock and install before invoking Podma
       const content = name === 'git' ? '#!/bin/bash\nprintf "%s\\n" "$MVP_TEST_ROOT"\n' : name === 'podman' ? '#!/bin/bash\nprintf invoked > "$MVP_TEST_ROOT/podman-invoked"\nexit 1\n' : '#!/bin/bash\nexit 0\n';
       writeFileSync(join(bin, name), content, { mode: 0o700 });
     }
-    for (const mode of ['--browser-tests', '--browser-failures', '--browser-navigation', '--visual-acceptance']) {
+    for (const mode of ['--browser-tests', '--browser-failures', '--browser-child', '--browser-navigation', '--visual-acceptance']) {
       const result = spawnSync('/bin/bash', [script, mode], { cwd: dir, env: { ...process.env, PATH: bin, MVP_TEST_ROOT: dir }, encoding: 'utf8' });
       assert.equal(result.status, 1, result.stderr);
       assert.match(result.stderr, /lockfile and local installation are required/);

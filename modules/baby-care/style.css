@@ -218,3 +218,22 @@
   .baby-care__actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); align-items: stretch; }
   .baby-care__actions button { min-width: 0; padding-inline: var(--bc-space-2); }
 }
+
+/* Profile selection shares the host's native field treatment. */
+.page-toolbar .baby-care__profile-select {
+  box-sizing: border-box; flex: 0 1 16rem; width: auto; min-width: 2.75rem; max-width: 100%; min-height: 2.75rem;
+  padding: var(--space-2, .5rem) var(--space-3, .75rem); border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-sm, .625rem); background: var(--color-field-bg); color: var(--color-text-primary);
+  font: inherit; font-size: var(--text-base, 1rem); text-overflow: ellipsis;
+}
+.page-toolbar .baby-care__profile-select:focus-visible { outline: var(--focus-ring-width, .18rem) solid var(--focus-ring-color, var(--color-accent)); outline-offset: var(--focus-ring-offset, .15rem); }
+.page-toolbar .baby-care__profile-select[hidden] { display: none; }
+.baby-care-settings__profiles { display: grid; width: 100%; min-width: 0; gap: var(--bc-space-2); }
+.baby-care-settings__profiles h4 { margin: 0; font-size: var(--text-base, 1rem); }
+.baby-care-settings__profile { display: flex; align-items: center; gap: var(--bc-space-2); min-width: 0; padding-block: var(--bc-space-1); border-bottom: 1px solid var(--color-border-subtle); }
+.baby-care-settings__avatar { flex: 0 0 var(--bc-space-8); width: var(--bc-space-8); height: var(--bc-space-8); border-radius: 50%; object-fit: cover; }
+.baby-care-settings__profile-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.baby-care-settings .baby-care-settings__delete { flex: 0 0 var(--bc-control); width: var(--bc-control); min-width: var(--bc-control); min-height: var(--bc-control); padding: var(--bc-space-2); }
+.baby-care-settings__delete :is(svg, i) { width: 1rem; height: 1rem; }
+.baby-care-settings__member { display: grid; width: 100%; min-width: 0; gap: var(--bc-space-2); }
+.baby-care-settings__member select { box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; min-height: var(--bc-control); font: inherit; }
