@@ -10,18 +10,21 @@ class NodeFixture {
   set textContent(value) { this.children = value == null || value === '' ? [] : [new NodeFixture('#text', String(value))]; }
   get textContent() { return this.tag === '#text' ? this.nodeValue : this.children.map(node => node.textContent).join(''); }
   get firstChild() { return this.children[0]; }
-  append(...nodes) { for (const node of nodes) { this.children.push(node); if (this.tag === 'select' && this.children.length === 1) this.value = node.value; } }
+  append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); if (this.tag === 'select' && this.children.length === 1) this.value = node.value; } }
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   getAttribute(name) { return this.attributes[name]; }
   addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
   async fire(name, event = {}) { for (const callback of this.listeners[name] ?? []) await callback({ preventDefault() {}, ...event }); }
-  focus() {} scrollIntoView() {} reset() {}
-  querySelectorAll(selector) { return all(this).filter(node => selector === '[data-started-at]' ? node.dataset.startedAt : selector === '[data-write-action]' && Object.hasOwn(node.dataset, 'writeAction')); }
+  focus() { globalThis.document.activeElement = this; } scrollIntoView() {} reset() {} showModal() { this.open = true; } close() { this.open = false; }
+  contains(node) { return all(this).includes(node); }
+  hasChildNodes() { return this.children.length > 0; }
+  closest(selector) { let node = this; while (node) { if (selector === '[data-event-id]' && node.dataset.eventId) return node; node = node.parent; } return null; }
+  querySelectorAll(selector) { return all(this).filter(node => selector === 'button' ? node.tag === 'button' : selector === '[data-started-at]' ? node.dataset.startedAt : selector === '[data-write-action]' && Object.hasOwn(node.dataset, 'writeAction')); }
 }
 function all(node) { return [node, ...node.children.flatMap(all)]; }
 
-test('weekly charts retain exact text values and separate stacked diaper categories', async () => {
+test('weekly line charts retain exact values and distinguish missing and zero days', async () => {
   const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
   const controller = new AbortController();
   const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
@@ -29,15 +32,16 @@ test('weekly charts retain exact text values and separate stacked diaper categor
   source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'de-DE'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
     .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
     .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
-  globalThis.document = { createElement: tag => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
-  globalThis.window = { addEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
   globalThis.fetch = async path => {
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
     if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
     if (path.includes('/statistics?')) {
       const bounds = new URL(path, 'https://test.example').searchParams.getAll('boundary');
-      return Response.json({ asOf: '2020-03-28T12:00:00Z', activeSleep: false, latestMealAt: '2020-03-28T10:45:00Z', latestDiaperAt: null, lastSleepEndAt: null,
-        days: bounds.slice(1).map((to, i) => ({ from: bounds[i], to, breastfeeding: { count: 0, sides: { left: 0, right: 0, both: 0, unknown: 0 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 }, bottle: { count: 1, ml: (i + 1) * 10 }, diapers: { total: i + 2, wet: i + 1, stool: 0, both: 1 }, sleep: { completedMs: i * 60000, ongoingMs: 0, timeline: { complete: true, segments: [] } } })) });
+      return Response.json({ asOf: new Date(Date.parse(bounds.at(-1)) - 1).toISOString(), activeSleep: false, latestMealAt: new Date(Date.parse(bounds.at(-1)) - 1 - 75 * 60000).toISOString(), latestDiaperAt: null, lastSleepEndAt: null,
+        exactAmounts: { bottleMl: String((bounds.length - 1) * bounds.length * 5), foodGrams: bounds.length === 8 ? '0.0007' : '0.0001', days: bounds.slice(1).map((_, i) => ({ bottleMl: String((i + 1) * 10), foodGrams: '0.0001' })) },
+        days: bounds.slice(1).map((to, i) => ({ from: bounds[i], to, breastfeeding: { count: 4, sides: { left: 1, right: 1, both: 1, unknown: 1 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 }, bottle: { count: 1, ml: (i + 1) * 10 }, complementaryFood: { count: 1, grams: 0.0001, unknownAmount: 0 }, diapers: { total: i + 2, wet: i + 1, stool: 0, both: 1 }, sleep: { completedCount: 1, completedMs: (i === 6 ? 275 : i) * 60000, ongoingMs: 0, timeline: { complete: true, segments: [] } } })) });
     }
     return Response.json({ events: [], next: null, sleepNeighbors: [] });
   };
@@ -48,24 +52,68 @@ test('weekly charts retain exact text values and separate stacked diaper categor
     const panel = view => find(node => node.id === `baby-panel-${view}`);
     await new Promise(resolve => setImmediate(resolve));
     assert.match(panel('overview').textContent, /1 hr 15 min/);
-    await find(node => node.id === 'baby-tab-nutrition').fire('click');
-    await all(panel('nutrition')).find(node => node.tag === 'button' && node.textContent === 'week').fire('click');
+    await find(node => node.id === 'baby-tab-statistics').fire('click');
+    const nextPeriod = all(panel('statistics')).find(node => node.getAttribute('aria-label') === 'nextPeriod');
+    assert.equal(nextPeriod.disabled, true, 'the current period has no future navigation');
+    const statisticsDate = all(panel('statistics')).find(node => node.type === 'date');
+    statisticsDate.value = '2020-03-28'; await statisticsDate.fire('change');
+    await all(panel('statistics')).find(node => node.tag === 'button' && node.textContent === 'week').fire('click');
     await new Promise(resolve => setImmediate(resolve));
-    let chart = all(panel('nutrition')).find(node => node.className === 'baby-care__week-comparison');
-    assert.ok(chart); assert.match(chart.textContent, /70 ml/);
+    let chart = all(panel('statistics')).find(node => node.className === 'baby-care__week-comparison');
+    assert.ok(chart); assert.match(chart.textContent, /70\sml/);
     assert.equal(all(chart).filter(node => node.tag === 'li').length, 7);
-    assert.equal(all(chart).find(node => node.className === 'baby-care__week-chart').getAttribute('aria-hidden'), 'true');
-    await find(node => node.id === 'baby-tab-diapers').fire('click');
+    assert.equal(all(chart).find(node => node.tag === 'svg').getAttribute('aria-hidden'), 'true');
+    assert.equal(all(chart).filter(node => node.className === 'baby-care__line-point').length, 7);
+    assert.equal(all(chart).filter(node => node.tag === 'line' && node.getAttribute('class') === 'baby-care__line-color').length, 6);
+    assert.equal(all(chart).filter(node => node.className === 'baby-care__line-marker').length, 7);
+    assert.equal(all(chart).filter(node => node.tag === 'line' && node.getAttribute('class') === 'baby-care__line-guide').length, 3);
+    const weekdays = all(chart).filter(node => node.className === 'baby-care__weekday');
+    assert.deepEqual(weekdays.map(node => all(node).find(child => child.className === 'baby-care__weekday--normal').textContent), ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']);
+    assert.deepEqual(weekdays.map(node => all(node).find(child => child.className === 'baby-care__weekday--compact').textContent), ['Mo','Tu','We','Th','Fr','Sa','Su']);
+    const [point, nextPoint] = all(chart).filter(node => node.className === 'baby-care__line-point');
+    assert.match(point.getAttribute('aria-label'), /Monday.*10\sml/, 'full weekday, date and exact value remain accessible');
+    const readout = all(chart).find(node => node.className === 'baby-care__chart-readout');
+    await point.fire('focus'); await point.fire('click'); assert.match(readout.textContent, /10\sml/);
+    await nextPoint.fire('mouseenter');
+    await nextPoint.fire('pointermove', { pointerType: 'mouse', movementX: 0, movementY: 0 });
+    assert.match(readout.textContent, /10\sml/, 'stationary pointer must not override keyboard selection');
+    await nextPoint.fire('pointermove', { pointerType: 'mouse', movementX: 1, movementY: 0 });
+    assert.match(readout.textContent, /20\sml/, 'actual pointer movement selects its point');
+    await point.fire('click'); assert.match(readout.textContent, /10\sml/, 'tap/click selects its point');
+    const plot = all(chart).find(node => node.className === 'baby-care__line-chart');
+    plot.getBoundingClientRect = () => ({ left: 0, width: 700 });
+    await plot.fire('click', { clientX: 150 }); assert.match(readout.textContent, /20\sml/, 'plot touch selects the nearest day');
+    await plot.fire('pointermove', { clientX: 50, pointerType: 'mouse', movementX: 1 }); assert.match(readout.textContent, /10\sml/, 'plot hover selects the nearest day');
+    const ring = all(panel('statistics')).find(node => node.className === 'baby-care__side-counts');
+    assert.ok(all(ring).some(node => node.className === 'baby-care__side-ring'));
+    assert.equal(all(ring).find(node => node.className === 'baby-care__side-ring').getAttribute('aria-label'), 'total: 28');
+    assert.match(ring.textContent, /left: 7 · 25%.*right: 7 · 25%.*both: 7 · 25%.*unknown: 7 · 25%/);
+    const foodChart = all(panel('statistics')).filter(node => node.className === 'baby-care__week-comparison')[1];
+    assert.match(foodChart.textContent, /0\.0001\sg/);
+    assert.ok(all(foodChart).some(node => node.tag === 'details'), 'exact values use a native disclosure');
+    assert.equal(nextPeriod.disabled, false);
+    assert.match(all(panel('statistics')).find(node => node.className === 'baby-care__statistics-summary').textContent, /0\.0007\sg/);
+    await all(panel('statistics')).find(node => node.tag === 'button' && node.textContent === 'diapers').fire('click');
     await new Promise(resolve => setImmediate(resolve));
-    chart = all(panel('diapers')).find(node => node.className === 'baby-care__week-comparison');
+    chart = all(panel('statistics')).filter(node => node.className === 'baby-care__week-comparison').at(-1);
     assert.ok(chart); assert.match(chart.textContent, /total: 2.*wet: 1.*stool: 0.*both: 1/);
-    assert.equal(all(chart).filter(node => node.className === 'baby-care__week-bar baby-care__week-bar--both').length, 7);
+    assert.equal(all(chart).filter(node => node.className === 'baby-care__line-point').length, 7);
     assert.equal(all(chart).filter(node => node.tag === 'li').length, 7);
-    await find(node => node.id === 'baby-tab-sleep').fire('click');
+    await all(panel('statistics')).find(node => node.tag === 'button' && node.textContent === 'sleep').fire('click');
     await new Promise(resolve => setImmediate(resolve));
-    chart = all(panel('sleep')).find(node => node.className === 'baby-care__week-comparison');
-    assert.ok(chart); assert.match(chart.textContent, /6 minutes/);
+    chart = all(panel('statistics')).filter(node => node.className === 'baby-care__week-comparison').find(node => node.textContent.includes('weeklySleep'));
+    assert.ok(chart); assert.match(chart.textContent, /4 hr 35 min/);
+    assert.equal(all(chart).find(node => node.className === 'baby-care__axis-number').textContent, '≈ 4.58');
+    assert.match(all(chart).find(node => node.className === 'baby-care__line-point').getAttribute('aria-label'), /0 min/, 'explicit zero remains an interactive data point');
     assert.equal(all(chart).filter(node => node.tag === 'li').length, 7);
+    const now = new Date(), pad = value => String(value).padStart(2, '0');
+    statisticsDate.value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    await statisticsDate.fire('change'); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nextPeriod.disabled, true);
+    const daysAhead = (7 - (now.getDay() || 7));
+    const currentChart = all(panel('statistics')).filter(node => node.className === 'baby-care__week-comparison').find(node => node.textContent.includes('weeklySleep'));
+    assert.equal(all(currentChart).filter(node => node.tag === 'li' && node.textContent.includes('futureDay')).length, daysAhead);
+    assert.equal(all(currentChart).filter(node => node.className === 'baby-care__line-point').length, 7 - daysAhead);
   } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
 });
 
@@ -77,8 +125,9 @@ test('category statistics precede events and duplicate latest entries are suppre
   source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
     .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
     .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
-  globalThis.document = { createElement: tag => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
-  globalThis.window = { addEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  const iconRenders = [];
+  globalThis.window = { lucide: { createIcons({ el }) { iconRenders.push(el); } }, addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
   const today = { id: 'a', revision: 1, type: 'diaper', startedAt: new Date().toISOString(), endedAt: null, details: { kind: 'wet' }, notes: '' };
   const earlier = { id: 'b', revision: 1, type: 'bottle', startedAt: new Date(Date.now() - 172800000).toISOString(), endedAt: null, details: { ml: 50 }, notes: '' };
   globalThis.fetch = async path => {
@@ -95,10 +144,59 @@ test('category statistics precede events and duplicate latest entries are suppre
     const section = (view, title) => panel(view).children.find(node => node.children[0]?.textContent === title);
     assert.equal(section('diapers', 'lastRecorded').hidden, true);
     assert.equal(section('nutrition', 'lastRecorded').hidden, false);
-    assert.match(section('nutrition', 'lastRecorded').textContent, /50 ml/);
+    assert.match(section('nutrition', 'lastRecorded').textContent, /50\sml/);
     const history = section('diapers', 'todayHistory');
-    assert.ok(all(history).some(node => node.tag === 'button' && node.textContent === 'edit'));
-    assert.ok(all(history).some(node => node.tag === 'button' && node.textContent === 'delete'));
+    assert.ok(all(history).some(node => node.tag === 'button' && node.getAttribute('aria-label')?.startsWith('edit:')));
+    assert.ok(all(history).some(node => node.tag === 'button' && node.getAttribute('aria-label')?.startsWith('delete:')));
+    const historyPanel = panel('history'), filter = all(historyPanel).find(node => node.tag === 'select');
+    filter.value = 'bottle'; await filter.fire('change');
+    const historyList = all(historyPanel).find(node => node.tag === 'div' && node.textContent === 'empty');
+    const rendersBefore = iconRenders.filter(target => target === historyList).length;
+    filter.value = 'diaper'; await filter.fire('change');
+    assert.equal(iconRenders.filter(target => target === historyList).length, rendersBefore + 1, 'filter rendering initializes icons immediately');
+    const card = all(historyPanel).find(node => node.tag === 'article');
+    await all(root).find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    assert.equal(all(historyPanel).find(node => node.tag === 'article'), card, 'unchanged records retain their DOM');
+  } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
+});
+
+test('overview shows truthful metrics and reveals today in batches without losing entries on refresh', async () => {
+  const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
+  const controller = new AbortController(); const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
+  let source = await readFile(sourceUrl, 'utf8');
+  source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
+    .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
+    .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  const now = Date.now(); let events = Array.from({ length: 105 }, (_, index) => ({ id: `e${String(index).padStart(3, '0')}`, type: 'note', childId: 1, startedAt: new Date(now - index * 1000).toISOString(), endedAt: null, details: {}, notes: `entry ${index}`, revision: 1 }));
+  let hasIntervals = false;
+  globalThis.fetch = async path => {
+    if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
+    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (path.includes('/statistics?')) return Response.json({ asOf: new Date(now).toISOString(), latestMealAt: null, days: [{ from: new Date(now - 3600000).toISOString(), to: new Date(now + 3600000).toISOString(), diapers: { total: hasIntervals ? 2 : 0 }, sleep: { completedMs: hasIntervals ? 1200000 : 0, ongoingMs: 0, timeline: { complete: true, segments: hasIntervals ? [{ kind: 'wake', from: new Date(now - 600000).toISOString(), to: new Date(now - 300000).toISOString() }] : [] } } }] });
+    if (path.includes('/events?')) { const u = new URL(path, 'https://test.example'); const start = u.searchParams.has('cursorId') ? events.findIndex(e => e.id === u.searchParams.get('cursorId')) + 1 : 0; const page = events.slice(start, start + 100); return Response.json({ events: page, next: start + 100 < events.length ? { startedAt: page.at(-1).startedAt, id: page.at(-1).id } : null, sleepNeighbors: [] }); }
+    return Response.json({ events: [], next: null, sleepNeighbors: [] });
+  };
+  try {
+    const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    const root = new NodeFixture('root'); await render(root, { signal: controller.signal });
+    const find = predicate => all(root).find(predicate); const overview = find(node => node.id === 'baby-panel-overview');
+    const section = name => overview.children.find(node => node.children[0]?.textContent === name);
+    assert.equal(section('current').hidden, true); assert.equal(section('lastRecorded'), undefined);
+    assert.match(section('todayOverview').textContent, /lastMealAgo: notRecorded.*diaperTotalToday: notRecorded.*sleepTotalToday: notRecorded.*wakeTotalToday: notRecorded/);
+    const today = section('todayEntries'); const count = () => all(today).filter(node => node.tag === 'article').length;
+    const more = all(today).find(node => node.tag === 'button' && node.textContent === 'moreToday');
+    assert.equal(count(), 10); assert.equal(more.hidden, false);
+    await more.fire('click'); assert.equal(count(), 20);
+    events.unshift({ ...events[0], id: 'new', notes: 'new entry', startedAt: new Date(now + 1).toISOString() });
+    hasIntervals = true; await find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    assert.equal(count(), 21); assert.match(today.textContent, /entry 19/);
+    assert.match(section('todayOverview').textContent, /diaperTotalToday: 2.*sleepTotalToday: 20 min.*wakeTotalToday: 5 min/);
+    for (let i = 0; i < 9; i++) await more.fire('click');
+    assert.equal(count(), 106); assert.equal(more.hidden, true);
+    const ids = all(today).filter(node => node.tag === 'article').map(node => node.dataset.eventId);
+    assert.equal(new Set(ids).size, ids.length);
   } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
 });
 
@@ -110,8 +208,8 @@ test('statistics discard responses after a tab change and show errors instead of
   source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
     .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
     .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
-  globalThis.document = { createElement: tag => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
-  globalThis.window = { addEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
   let delay = false, release, fail = false;
   globalThis.fetch = async path => {
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
@@ -120,7 +218,7 @@ test('statistics discard responses after a tab change and show errors instead of
       if (fail) return Response.json({ error: 'unavailable' }, { status: 503 });
       const bounds = new URL(path, 'https://test.example').searchParams.getAll('boundary');
       const response = value => Response.json({ asOf: new Date().toISOString(), activeSleep: false, latestMealAt: null, latestDiaperAt: null, lastSleepEndAt: null,
-        days: bounds.slice(1).map((to, i) => ({ from: bounds[i], to, breastfeeding: { count: value, sides: { left: 0, right: 0, both: 0, unknown: 0 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 }, bottle: { count: 0, ml: 0 }, diapers: { total: 0, wet: 0, stool: 0, both: 0 }, sleep: { completedMs: 0, ongoingMs: 0, timeline: { complete: true, segments: [] } } })) });
+        days: bounds.slice(1).map((to, i) => ({ from: bounds[i], to, breastfeeding: { count: value, sides: { left: 0, right: 0, both: 0, unknown: 0 }, unknownDuration: 0, completedMs: 0, ongoingMs: 0 }, bottle: { count: 0, ml: 0 }, complementaryFood: { count: 0, grams: 0, unknownAmount: 0 }, diapers: { total: 0, wet: 0, stool: 0, both: 0 }, sleep: { completedMs: 0, ongoingMs: 0, timeline: { complete: true, segments: [] } } })) });
       if (delay) return new Promise(resolve => { release = () => resolve(response(999)); });
       return response(2);
     }
@@ -130,20 +228,26 @@ test('statistics discard responses after a tab change and show errors instead of
     const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
     const root = new NodeFixture('root'); await render(root, { signal: controller.signal });
     const find = predicate => all(root).find(predicate);
+    const body = find(node => node.className === 'app-page__body baby-care');
+    const actionRegion = body.children.find(node => all(node).some(item => item.className === 'baby-care__actions'));
+    const navigation = body.children.find(node => node.className === 'baby-care__tabs');
+    assert.ok(body.children.indexOf(actionRegion) < body.children.indexOf(navigation));
+    assert.equal(navigation.children.length, 6);
+    assert.equal(all(actionRegion).find(node => node.className === 'baby-care__actions').children.length, 6);
+    assert.doesNotMatch(body.textContent, /childSettings|timeZone/);
     for (const name of ['nutrition', 'sleep', 'diapers']) {
       const panel = find(node => node.id === `baby-panel-${name}`);
       const headings = panel.children.map(node => node.children[0]?.textContent);
-      assert.ok(headings.indexOf('quickCapture') < headings.indexOf('statistics'));
-      assert.ok(headings.indexOf('statistics') < headings.indexOf('todayHistory'));
+      assert.ok(headings.indexOf('today') < headings.indexOf('todayHistory'));
     }
     const overviewHeadings = find(node => node.id === 'baby-panel-overview').children.map(node => node.children[0]?.textContent);
-    assert.ok(overviewHeadings.indexOf('statistics') < overviewHeadings.indexOf('recentEvents'));
+    assert.ok(overviewHeadings.indexOf('todayOverview') < overviewHeadings.indexOf('todayEntries'));
     const output = view => all(find(node => node.id === `baby-panel-${view}`)).find(node => node.className === 'baby-care__statistics');
     delay = true; await find(node => node.id === 'baby-tab-nutrition').fire('click');
     assert.ok(release);
     delay = false; await find(node => node.id === 'baby-tab-diapers').fire('click');
     await new Promise(resolve => setImmediate(resolve));
-    assert.match(output('diapers').textContent, /total: 0/);
+    assert.match(output('diapers').textContent, /total: notRecorded/);
     release(); await new Promise(resolve => setImmediate(resolve));
     assert.doesNotMatch(output('nutrition').textContent, /999/);
     fail = true; await find(node => node.id === 'baby-tab-nutrition').fire('click');
@@ -153,7 +257,7 @@ test('statistics discard responses after a tab change and show errors instead of
   } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
 });
 
-test('tab navigation and failed saves preserve drafts; explicit capture switches and in-flight writes are controlled', async () => {
+test('dirty-dialog dismissal and capture switches require confirmation; failed and pending saves preserve inputs', async () => {
   const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
   const controller = new AbortController();
   const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
@@ -161,12 +265,13 @@ test('tab navigation and failed saves preserve drafts; explicit capture switches
   source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
     .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
     .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
-  globalThis.document = { createElement: tag => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
-  globalThis.window = { addEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
-  let posted, hold = false, release, postCount = 0;
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  let confirmCount = 0, allowDiscard = true, unloadHandler = null;
+  globalThis.window = { addEventListener(type, handler) { if (type === 'beforeunload') unloadHandler = handler; }, removeEventListener(type, handler) { if (type === 'beforeunload' && unloadHandler === handler) unloadHandler = null; }, confirm: () => { confirmCount++; return allowDiscard; }, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  let posted, hold = false, release, postCount = 0, failWrite = true;
   const entries = Array.from({ length: 105 }, (_, index) => ({ id: `00000000-0000-4000-8000-${String(105 - index).padStart(12, '0')}`, type: 'diaper', childId: 1, startedAt: '2026-03-29T10:00:00.000Z', endedAt: null, details: { kind: 'wet' }, notes: '', revision: 1 }));
   globalThis.fetch = async (path, options = {}) => {
-    if (options.method === 'POST') { posted = JSON.parse(options.body); postCount++; if (hold) await new Promise(resolve => { release = resolve; }); return Response.json({ error: 'unavailable' }, { status: 503 }); }
+    if (options.method === 'POST') { posted = JSON.parse(options.body); postCount++; if (hold) await new Promise(resolve => { release = resolve; }); return failWrite ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json({ event: posted }, { status: 201 }); }
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
     if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
     if (path.includes('/events?')) {
@@ -182,12 +287,24 @@ test('tab navigation and failed saves preserve drafts; explicit capture switches
     const quick = find(node => node.className === 'baby-care__actions');
     assert.match(quick.children[0].className, /btn--secondary/);
     await quick.children[0].fire('click');
+    await quick.children[1].fire('click');
+    assert.equal(confirmCount, 0, 'unchanged draft switches without a prompt');
+    await quick.children[0].fire('click');
+    assert.equal(confirmCount, 0);
     const capture = find(node => node.className === 'baby-care__capture');
-    const note = all(capture).find(node => node.tag === 'textarea'); note.value = 'draft';
+    const note = all(capture).find(node => node.tag === 'textarea');
+    const draftForm = all(capture).find(node => node.tag === 'form');
+    assert.equal(unloadHandler, null, 'clean form has no beforeunload listener');
+    note.value = 'draft'; await draftForm.fire('input'); assert.equal(typeof unloadHandler, 'function');
+    note.value = ''; await draftForm.fire('input'); assert.equal(unloadHandler, null, 'reverted form removes beforeunload listener');
+    note.value = 'draft'; await draftForm.fire('input'); assert.equal(typeof unloadHandler, 'function');
     const mode = all(capture).find(node => node.tag === 'select' && node.children.some(option => option.value === 'unknownDuration'));
     const timeFields = all(capture).filter(node => node.type === 'datetime-local');
     assert.ok(timeFields.every(node => node.step === '60'));
+    const primary = all(capture).find(node => node.tag === 'button' && node.type === 'submit');
+    assert.equal(primary.textContent, 'startTimer');
     mode.value = 'knownEnd'; await mode.fire('change'); assert.equal(timeFields[1].required, true);
+    assert.equal(primary.textContent, 'save');
     mode.value = 'unknownDuration'; await mode.fire('change');
     assert.equal(timeFields[1].required, false);
     await find(node => node.id === 'baby-tab-sleep').fire('click');
@@ -200,10 +317,19 @@ test('tab navigation and failed saves preserve drafts; explicit capture switches
     assert.equal(note.value, 'draft');
     assert.equal(capture.hidden, false);
     assert.match(capture.textContent, /unavailable/);
+    allowDiscard = false;
     await quick.children[1].fire('click');
+    assert.equal(note.value, 'draft', 'declining a switch preserves the draft');
+    await all(capture).find(node => node.tag === 'button' && node.textContent === 'cancel').fire('click');
+    await capture.fire('cancel');
+    await all(capture).find(node => node.tag === 'button' && node.getAttribute('aria-label') === 'close').fire('click');
+    assert.equal(note.value, 'draft'); assert.equal(confirmCount, 4);
+    allowDiscard = true;
+    await quick.children[1].fire('click');
+    assert.equal(unloadHandler, null, 'discard removes beforeunload listener');
     assert.equal(note.value, '');
     assert.match(capture.textContent, /bottle/);
-    note.value = 'bottle draft';
+    note.value = 'bottle draft'; await draftForm.fire('input'); assert.equal(typeof unloadHandler, 'function');
     hold = true;
     const form = all(capture).find(node => node.tag === 'form');
     const pending = form.fire('submit');
@@ -221,18 +347,33 @@ test('tab navigation and failed saves preserve drafts; explicit capture switches
     release(); await pending;
     assert.equal(note.value, 'bottle draft');
     assert.equal(quick.children[0].disabled, false);
+    assert.equal(typeof unloadHandler, 'function', 'failed save retains beforeunload guard');
     assert.equal(all(capture).find(node => node.className === 'baby-care__fields').disabled, false);
     const historyPanel = find(node => node.id === 'baby-panel-history');
     const more = all(historyPanel).find(node => node.tag === 'button' && node.textContent === 'more');
     await more.fire('click');
     assert.equal(all(historyPanel).filter(node => node.tag === 'article').length, 105);
-    await find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    await all(root).find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
     assert.equal(all(historyPanel).filter(node => node.tag === 'article').length, 105);
     assert.equal(note.value, 'bottle draft');
-    await all(capture).find(node => node.tag === 'button' && node.textContent === 'cancel').fire('click');
-    assert.equal(capture.hidden, true);
+    hold = false; failWrite = false;
+    await form.fire('submit');
+    assert.equal(capture.hidden, true, 'retry after a failed save succeeds');
+    assert.equal(unloadHandler, null, 'successful save removes beforeunload listener');
+    await quick.children[4].fire('click');
+    timeFields[0].value = '2000-01-01T10:00'; timeFields[1].value = '2099-01-01T11:00';
+    const savedCount = postCount;
+    await form.fire('submit');
+    assert.match(capture.textContent, /futureTime/); assert.equal(postCount, savedCount);
+    timeFields[1].value = '2000-01-01T09:00';
+    await form.fire('submit');
+    assert.match(capture.textContent, /endBeforeStart/); assert.equal(postCount, savedCount);
+    timeFields[1].value = '2000-01-01T11:00';
+    await form.fire('submit'); assert.equal(postCount, savedCount + 1);
     await quick.children[0].fire('click');
     assert.equal(note.value, '');
+    note.value = 'draft before disposal'; await draftForm.fire('input'); assert.equal(typeof unloadHandler, 'function');
+    controller.abort(); assert.equal(unloadHandler, null, 'module disposal removes beforeunload listener');
   } finally {
     controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch;
   }
@@ -248,8 +389,8 @@ test('all breastfeeding modes edit through the real API without self-conflict or
   source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
     .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
     .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
-  globalThis.document = { createElement: tag => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
-  globalThis.window = { addEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
   let csrfCookie = '', lastPatch;
   globalThis.fetch = async (path, options = {}) => {
     const request = Readable.from(options.body === undefined ? [] : [Buffer.from(options.body)]);
@@ -282,7 +423,7 @@ test('all breastfeeding modes edit through the real API without self-conflict or
     for (const [index, fixture] of fixtures.entries()) {
       const card = all(panel).find(node => node.tag === 'article' && node.textContent.includes(fixture.notes));
       assert.ok(card, fixture.notes);
-      await all(card).find(node => node.tag === 'button' && node.textContent === 'edit').fire('click');
+      await all(card).find(node => node.tag === 'button' && node.getAttribute('aria-label')?.startsWith('edit:')).fire('click');
       const capture = find(node => node.className === 'baby-care__capture');
       const mode = all(capture).find(node => node.tag === 'select' && node.children.some(option => option.value === 'unknownDuration'));
       assert.equal(mode.value, ['knownEnd', 'unknownDuration', 'liveTimer'][index]);
@@ -308,8 +449,8 @@ test('breastfeeding edit can be opened from an existing capture and from an acti
   source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
     .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
     .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
-  globalThis.document = { createElement: tag => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
-  globalThis.window = { addEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
   const event = { id: '00000000-0000-4000-8000-000000000001', childId: 1, type: 'breastfeeding', startedAt: '2020-03-29T10:00:00.123Z', endedAt: null, details: { side: 'left' }, notes: 'original', revision: 1 };
   globalThis.fetch = async path => {
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
@@ -324,7 +465,7 @@ test('breastfeeding edit can be opened from an existing capture and from an acti
     await quick.children[1].fire('click');
     const current = find(node => node.id === 'baby-panel-overview');
     const active = all(current).find(node => node.className === 'baby-care__event baby-care__breastfeeding');
-    const edit = all(active).find(node => node.tag === 'button' && node.textContent === 'edit');
+    const edit = all(active).find(node => node.tag === 'button' && node.getAttribute('aria-label')?.startsWith('edit:'));
     assert.ok(edit, 'active breastfeeding must have an edit control');
     await edit.fire('click');
     const capture = find(node => node.className === 'baby-care__capture');
@@ -336,6 +477,120 @@ test('breastfeeding edit can be opened from an existing capture and from an acti
   } finally {
     controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch;
   }
+});
+
+test('legacy fractional food edits preserve the value and reject a changed fraction', async () => {
+  const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
+  let source = await readFile(sourceUrl, 'utf8');
+  source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
+    .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
+    .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  const event = { id: '00000000-0000-4000-8000-000000000001', childId: 1, type: 'complementary_food', startedAt: '2020-03-29T10:00:00.000Z', endedAt: null, details: { food: 'Pear', grams: 0.0001 }, notes: '', revision: 1 };
+  let patch;
+  globalThis.fetch = async (path, options = {}) => {
+    if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
+    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (options.method === 'PATCH') { patch = JSON.parse(options.body); return Response.json({ event }); }
+    if (path.endsWith('/events/active')) return Response.json({ events: [] });
+    return Response.json({ events: [event], next: null, sleepNeighbors: [] });
+  };
+  try {
+    const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    const root = new NodeFixture('root'); await render(root, { signal: controller.signal });
+    const history = all(root).find(node => node.id === 'baby-panel-history');
+    const card = all(history).find(node => node.className === 'baby-care__event baby-care__complementary_food');
+    await all(card).find(node => node.tag === 'button' && node.getAttribute('aria-label')?.startsWith('edit:')).fire('click');
+    const capture = all(root).find(node => node.className === 'baby-care__capture');
+    const amount = all(capture).find(node => node.className === 'baby-care__field baby-care__field--foodGrams').children[1];
+    const hint = all(capture).find(node => node.id === 'baby-care-legacy-quantity');
+    assert.equal(amount.step, 'any'); assert.equal(hint.hidden, false);
+    assert.equal(Number(amount.value), 0.0001);
+    amount.value = '0.0002'; await all(capture).find(node => node.tag === 'form').fire('submit');
+    assert.equal(patch, undefined);
+    amount.value = '0.0001'; await all(capture).find(node => node.tag === 'form').fire('submit');
+    assert.equal(patch.event.details.grams, 0.0001);
+  } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
+});
+
+test('permission loss blocks a draft and identity change clears it', async () => {
+  const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
+  let source = await readFile(sourceUrl, 'utf8');
+  source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
+    .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
+    .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  let unloadHandler = null;
+  globalThis.window = { addEventListener(type, handler) { if (type === 'beforeunload') unloadHandler = handler; }, removeEventListener(type, handler) { if (type === 'beforeunload' && unloadHandler === handler) unloadHandler = null; }, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  let actor = 1, access = 'write', rejected = false, writes = 0;
+  globalThis.fetch = async (path, options = {}) => {
+    if (path.endsWith('/csrf')) return rejected ? Response.json({}, { status: 403 }) : Response.json({ userId: actor, token: 'test', access, admin: true });
+    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (options.method === 'POST') writes++;
+    return Response.json({ events: [], next: null, sleepNeighbors: [] });
+  };
+  try {
+    const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    const root = new NodeFixture('root'); await render(root, { signal: controller.signal });
+    const find = predicate => all(root).find(predicate);
+    await find(node => node.className === 'baby-care__actions').children[0].fire('click');
+    const capture = find(node => node.className === 'baby-care__capture');
+    const note = all(capture).find(node => node.tag === 'textarea'); note.value = 'private synthetic draft';
+    const form = all(capture).find(node => node.tag === 'form'); await form.fire('input'); assert.equal(typeof unloadHandler, 'function');
+    const save = all(capture).find(node => node.tag === 'button' && node.type === 'submit');
+    access = 'read'; await find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    assert.equal(save.disabled, true); assert.equal(note.value, 'private synthetic draft');
+    await form.fire('submit'); assert.equal(writes, 0);
+    access = 'write'; rejected = true; await find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    assert.equal(save.disabled, true); assert.equal(note.value, 'private synthetic draft');
+    await form.fire('submit'); assert.equal(writes, 0);
+    rejected = false; actor = 2; await find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    assert.equal(capture.hidden, true, 'a different actor cannot see the previous draft');
+    assert.equal(capture.open, false); assert.equal(unloadHandler, null); assert.equal(writes, 0);
+  } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
+});
+
+test('event action keeps its focused card during refresh and reports a removed entry', async () => {
+  const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
+  let source = await readFile(sourceUrl, 'utf8');
+  source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
+    .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
+    .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  let present = true;
+  const event = { id: '00000000-0000-4000-8000-000000000001', childId: 1, type: 'bottle', startedAt: new Date().toISOString(), endedAt: null, details: { ml: 10 }, notes: '', revision: 1 };
+  globalThis.fetch = async path => {
+    if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
+    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    return Response.json({ events: present ? [event] : [], next: null, sleepNeighbors: [] });
+  };
+  try {
+    const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    const root = new NodeFixture('root'); await render(root, { signal: controller.signal });
+    const find = predicate => all(root).find(predicate);
+    const history = find(node => node.id === 'baby-panel-history');
+    const eventCard = all(history).find(node => node.className === 'baby-care__event baby-care__bottle');
+    const edit = all(eventCard).find(node => node.tag === 'button' && node.getAttribute('aria-label')?.startsWith('edit:'));
+    assert.ok(edit); edit.focus(); assert.equal(document.activeElement, edit);
+    await find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    assert.ok(all(history).includes(eventCard), 'poll retains the focused card'); assert.equal(document.activeElement, edit);
+    event.details = { ml: 20 }; event.revision = 2;
+    await find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    const updatedCard = all(history).find(node => node.className === 'baby-care__event baby-care__bottle');
+    assert.notEqual(updatedCard, eventCard); assert.match(updatedCard.textContent, /20\sml/);
+    assert.equal(document.activeElement.getAttribute('aria-label'), 'edit: bottle', 'focus follows the updated action');
+    present = false; await find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    assert.ok(!all(history).includes(updatedCard));
+    assert.match(find(node => node.className === 'baby-care__status').textContent, /eventUnavailable/);
+  } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
 });
 
 test('household settings loads its module-local stylesheet and preserves authorization state', async () => {

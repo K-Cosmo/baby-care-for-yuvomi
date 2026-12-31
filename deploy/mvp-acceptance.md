@@ -39,6 +39,10 @@ Leave the terminal open during the checks. Enter `restart` to restart the sideca
 
 Record PASS/FAIL/INCONCLUSIVE for each check, the candidate hash and versions; do not record cookies, tokens, notes or personal data. This browser walkthrough does not qualify network egress or paired-display UI. No production deployment is implied.
 
+FOOD-0001 acceptance: capture complementary food with an unknown amount and with explicit 0 g, correct and delete an entry, and verify shared history and day/week statistics. Review the separate gram chart and the generated `food-*` screenshot candidates at narrow and desktop widths, including DE/dark. Use the same consolidated browser command below; screenshots are candidates for human review, not approved pixel baselines.
+
+For the PR #5 whole-quantity and card redesign, also verify that new decimal grams and milliliters are rejected, zero and whole quantities work, and existing fractional records can be edited without changing the amount. Review the full-page mobile and desktop candidates and DE/dark views for all five tabs, as well as event cards and statistics; confirm focus, 200% text scaling and responsive layouts. The synthetic SQLite tests cover legacy records; screenshots and the host run remain separate evidence.
+
 For the consolidated STAT-0001 browser suite, run the established host command with the already reviewed local Playwright and Chromium installation:
 
 ```sh
@@ -66,3 +70,91 @@ For the later targeted display and localization corrections, rerun the same cons
 For candidate `06e1ca34dfa68fec725d10a443547ecb6bd6350404a25c5cf0a70421d6d315df`, `qualification.Q1FAtx1m.log` (SHA-256 `e5b5d93abe428b69d24bbcd7babc96c0867b73fa2e20a52750645b55893b59e0`) records sandboxed Chromium preflight PASS, 66/66 Node tests and 12/12 Playwright tests PASS, cleanup PASS, exit 0 and matching before/after hashes. The associated report does not contain a candidate hash. Human review of the unapproved screenshots remains open; see [status](../doc/STATUS.md) for the comparison with the preceding failed run and visual observations.
 
 The owner subsequently accepted the functional qualification and all 60 screenshot candidates for this candidate. The narrow German bottle-volume label at 390 CSS pixels is a non-blocking improvement opportunity. This does not approve blocking pixel baselines, which remain dependent on demonstrated rendering reproducibility.
+
+For the post-`660cb33` FOOD-0001 correction, inspect the new `food-composition-*` captures in scroll order: Yuvomi scrolls inside `#main-content`, so a single full-page image does not show the entire module. The added `food-legacy-*` images show synthetic historical decimal values and correction fields; `food-desktop-*-1280-de-dark` supplements desktop dark-mode coverage. Confirm the last history actions remain reachable above the mobile navigation. These are unapproved candidates, not pixel baselines.
+
+Actual browser zoom is a separate manual host check: in a normal sandboxed Chromium window, reset zoom with Ctrl+0 and use the browser zoom controls until the browser menu explicitly reports 200%. At effective content widths of 320 and 390 CSS pixels, inspect all five tabs in German and English, including selected and unselected History, keyboard focus, touch targets, wrapping, and the last event action. Capture the displayed zoom setting and views without sensitive information. Font-size or device-pixel-ratio emulation alone is not evidence of browser zoom. Record this check separately; it is not claimed by the automated screenshots.
+
+For the complete FOOD-0001 host qualification using the existing installation and evidence procedure:
+
+```sh
+(
+  set -o pipefail
+  mkdir -p browser-tests/.cache/food-0001-evidence
+  food_log=$(mktemp "$PWD/browser-tests/.cache/food-0001-evidence/qualification.XXXXXXXX.log") || exit 1
+  printf 'Qualification log: %s\n' "$food_log"
+  food_result=0
+  PLAYWRIGHT_BROWSERS_PATH="$PWD/browser-tests/.cache/chromium" PATH="/opt/nodejs/node-v24.24.0-linux-x64/bin:$PATH" \
+    bash deploy/qualify-mvp.sh --browser-tests 2>&1 | tee "$food_log" || food_result=$?
+  printf 'Qualification exit: %s\n' "$food_result" | tee -a "$food_log" || exit 1
+  sha256sum "$food_log"
+  exit "$food_result"
+)
+```
+
+UX-0002 combined preview (isolated `feat/ux-0002` checkout): inspect the separate global capture surface, six tabs and overview; verify active timers, ten-at-a-time entries, labelled edit/delete icons, and dirty and unchanged Cancel/Escape/X behavior. Check future and reversed sleep times, a valid completed sleep and overlap messages without weakening validation. Inspect category metrics and the Statistics tab in day and week mode, including the shared previous/next/date controls, current-period limit, future-day labels, distinct units, chart summaries and expandable exact values. Review complete pages and scrolled content in DE/EN and light/dark on narrow and wide layouts. Confirm the technical time zone is in module settings and routine sync and child-management controls are absent from the main view. Browser Back within the SPA and Yuvomi shell navigation are not protected by a documented host leave guard; record these paths as unsupported, not PASS. The manual host script executes the Node suite but does not execute the full browser qualification. Use only synthetic preview records and terminate with `quit`.
+
+### UX-0002: separate visual acceptance candidate
+
+After the existing reviewed Node.js, Playwright/Chromium, Caddy and rootless Podman prerequisites are available on the host, run from the isolated UX checkout:
+
+```sh
+PLAYWRIGHT_BROWSERS_PATH="$HOME/workspace/baby-care-for-yuvomi/browser-tests/.cache/chromium" \
+  PATH=/opt/nodejs/node-v24.24.0-linux-x64/bin:$PATH bash deploy/visual-acceptance.sh
+```
+
+This creates a new disposable instance and uses only synthetic events at the fixed 4 January 2027 Berlin reference time. The sidecar test clock is activated only for the verified temporary loopback process; the browser receives the same initial time. It does not change the host time or expose a test-time API. The command records candidate identity and cleanup, then creates a PNG and SHA-256 manifest ZIP in `~/workspace` only if the visual Playwright run and cleanup succeed. Its output names the archive, log and hashes. The manifest identifies measured checks and explicit gaps; the owner reviews responsive chart layout and complete content. Browser/Shell SPA navigation draft protection remains unsupported, and 200% browser zoom was deferred by owner decision. This visual run does not replace the complete Node and Playwright regression after visual approval.
+
+### UX-0002 full technical regression
+
+Following the owner's visual review, run the full existing Node/socket and Playwright suite on the isolated host. The suite includes the focused polling, stale-response, button-state, timeline and asset-response checks. This is a new candidate after the historical visual run, not a retroactive qualification of that screenshot hash. No browser zoom check is requested.
+
+```sh
+(
+  set -o pipefail
+  cd /home/ocdev/workspace/baby-care-for-yuvomi/browser-tests/.cache/ux-0002/checkout || exit 1
+  mkdir -p browser-tests/.cache/ux-0002/full-evidence
+  ux_log=$(mktemp "$PWD/browser-tests/.cache/ux-0002/full-evidence/qualification.XXXXXXXX.log") || exit 1
+  printf 'Qualification log: %s\n' "$ux_log"
+  if PLAYWRIGHT_BROWSERS_PATH="$HOME/workspace/baby-care-for-yuvomi/browser-tests/.cache/chromium" PATH="/opt/nodejs/node-v24.24.0-linux-x64/bin:$PATH" bash deploy/qualify-mvp.sh --browser-tests 2>&1 | tee "$ux_log"; then ux_result=0; else ux_result=$?; fi
+  printf 'Qualification exit: %s\n' "$ux_result" | tee -a "$ux_log" || exit 1
+  sha256sum "$ux_log" || exit 1
+  exit "$ux_result"
+)
+```
+
+The ignored HTML report includes the `module-asset-responses.json` attachment, containing only loopback asset URLs and response metadata. The previous visual manifest's empty CSS body remains unexplained unless this run or another retained source establishes its cause. Polling, button and timeline checks are PASS only if the corresponding browser tests pass in this full run. SPA-back and shell-navigation draft protection remain unsupported; display and runtime-egress qualification remain open.
+
+For the two UX-0002 regression corrections, run the focused scenarios first and, only if they pass, the complete regression. The existing qualification script creates and cleans a separate isolated environment for each phase; Chromium sandbox and all preflights remain required. The focused phase skips the redundant Node suite; the full phase runs it, including sockets. The final candidate hashes must agree across both phases.
+
+```sh
+(
+  set -o pipefail
+  cd /home/ocdev/workspace/baby-care-for-yuvomi/browser-tests/.cache/ux-0002/checkout || exit 1
+  unset BABY_CARE_VISUAL_OUTPUT
+  mkdir -p browser-tests/.cache/ux-0002/full-evidence
+  ux_log=$(mktemp "$PWD/browser-tests/.cache/ux-0002/full-evidence/qualification.XXXXXXXX.log") || exit 1
+  printf 'Qualification log: %s\n' "$ux_log"
+  export PLAYWRIGHT_BROWSERS_PATH="$HOME/workspace/baby-care-for-yuvomi/browser-tests/.cache/chromium"
+  export PATH="/opt/nodejs/node-v24.24.0-linux-x64/bin:$PATH"
+  ux_result=0
+  printf 'Phase: focused browser scenarios\n' | tee -a "$ux_log"
+  bash deploy/qualify-mvp.sh --browser-failures 2>&1 | tee -a "$ux_log" || ux_result=$?
+  if [[ $ux_result == 0 ]]; then
+    printf 'Phase: complete Node and browser regression\n' | tee -a "$ux_log"
+    bash deploy/qualify-mvp.sh --browser-tests 2>&1 | tee -a "$ux_log" || ux_result=$?
+  fi
+  if [[ $ux_result == 0 ]]; then
+    mapfile -t ux_hashes < <(awk '/^Candidate (before|after):/ {print $3}' "$ux_log")
+    if [[ ${#ux_hashes[@]} != 4 || ${ux_hashes[0]} != "${ux_hashes[1]}" || ${ux_hashes[0]} != "${ux_hashes[2]}" || ${ux_hashes[0]} != "${ux_hashes[3]}" || $(grep -c '^Cleanup: PASS$' "$ux_log") != 2 ]]; then
+      printf 'FAIL: candidate identity or cleanup differs across phases.\n' | tee -a "$ux_log"
+      ux_result=1
+    fi
+  fi
+  printf 'Qualification exit: %s\n' "$ux_result" | tee -a "$ux_log" || exit 1
+  sha256sum "$ux_log" || exit 1
+  exit "$ux_result"
+)
+```
+
+The completed UX-0002 two-phase host run `qualification.jClXyVI7.log` has SHA-256 `bcbe5d128f96047b7233dfbd886a54fc4c975fb727809bebf2421f2cd6945799`. It reports focused browser 2/2, full Node/socket 85/85 and full Playwright 18/18 PASS; sandboxed Chromium, identical before/after candidate `20839f0fb25f93191d7bf6061c3a3a327d6072b55a8dd3bf57ca70e66f6a3ac6` and cleanup PASS in both phases, with exit 0. This paragraph and the final status entry were added afterward. CI must still qualify the eventual published commit. The owner-deferred actual 200% browser zoom, unsupported SPA/shell draft guard and historical empty-CSS-entry INCONCLUSIVE remain as documented in STATUS.md.

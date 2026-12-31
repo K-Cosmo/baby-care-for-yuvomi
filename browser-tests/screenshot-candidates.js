@@ -7,6 +7,7 @@ export const screenshotViews = [
   ['Sleep', 'sleep-view'],
   ['Diapers', 'diapers'],
   [historyTabName, 'day history'],
+  ['Statistics', 'statistics'],
 ];
 export const screenshotForms = [
   ['Nutrition', 'Breastfeeding', 'breastfeeding'],

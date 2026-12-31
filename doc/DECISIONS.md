@@ -16,5 +16,6 @@ Initial baseline accepted by owner on 2026-12-03 (PR #1, merge 0f8f1e4). MIT exp
 | D-009 | Local deterministic care statistics are permitted; telemetry, tracking, behavioral analytics, external analysis, AI assessment and medical evaluation are excluded | Accepted by owner |
 | D-010 | Bottle volume validation remains unchanged; unknown bottle volumes are outside STAT-0001 and explicitly recorded 0 ml is valid | Accepted by owner |
 | D-011 | Sleep status and derived wake intervals rely solely on recorded events; absence of an active sleep does not imply wakefulness | Accepted by owner |
+| D-012 | New or changed food grams and bottle milliliters are whole numbers; preserve unchanged historical fractions. Supersedes D-010's unchanged bottle-validation rule; its zero and unknown-volume scope remains | Accepted by owner |
 
 No third-party Baby Schedule code or translation is included. This project starts at independent conception, not upstream contribution.

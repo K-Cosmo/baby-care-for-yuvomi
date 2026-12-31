@@ -11,6 +11,14 @@ export function elapsedParts(milliseconds) {
   return [['day', Math.floor(minutes / 1440)], ['hour', Math.floor(minutes / 60) % 24]];
 }
 
+export function formatDuration(milliseconds, locale) {
+  if (!Number.isFinite(milliseconds)) throw Error('invalid_time');
+  const total = Math.max(0, Math.floor(milliseconds / 60000));
+  const parts = [['day', Math.floor(total / 1440)], ['hour', Math.floor(total / 60) % 24], ['minute', total % 60]];
+  const nonzero = parts.filter(([, value]) => value > 0);
+  return (nonzero.length ? nonzero : [['minute', 0]]).map(([unit, value]) => new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short' }).format(value)).join(' ');
+}
+
 export function fromLocal(value) {
   if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value)) throw Error('invalid_time');
   const normalized = value;

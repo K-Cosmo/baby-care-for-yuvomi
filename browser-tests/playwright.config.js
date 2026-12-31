@@ -2,6 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests',
+  testIgnore: process.env.BABY_CARE_VISUAL_OUTPUT ? [] : ['**/visual-acceptance.spec.js'],
   globalSetup: './global-setup.js',
   outputDir: './test-results',
   snapshotPathTemplate: '{testDir}/../snapshots/{testFilePath}/{arg}{ext}',

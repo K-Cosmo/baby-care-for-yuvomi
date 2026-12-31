@@ -90,18 +90,28 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mode=manual
+browser_args=()
 if [[ $# == 1 && $1 == --browser-tests ]]; then mode=browser
-elif [[ $# != 0 || ! -t 0 ]]; then printf 'Usage: bash deploy/qualify-mvp.sh [--browser-tests]\n' >&2; exit 2
+elif [[ $# == 1 && $1 == --browser-failures ]]; then
+  mode=focused
+  browser_args=(--grep 'dirty dialog cancellation is confirmed and outage retry preserves inputs|statistics show recorded day and Monday-based week with derived sleep intervals')
+elif [[ $# == 1 && $1 == --visual-acceptance ]]; then
+  mode=visual
+  browser_args=(tests/visual-acceptance.spec.js)
+elif [[ $# == 1 && $1 == --browser-navigation ]]; then
+  mode=browser
+  browser_args=(--grep 'responsive layouts, keyboard selection, localization and themes|statistics show recorded day and Monday-based week with derived sleep intervals')
+elif [[ $# != 0 || ! -t 0 ]]; then printf 'Usage: bash deploy/qualify-mvp.sh [--browser-tests|--browser-failures|--browser-navigation|--visual-acceptance]\n' >&2; exit 2
 fi
 for tool in git node podman caddy curl ss awk grep cp chmod mktemp mkdir find cat rm rmdir sleep; do
   command -v "$tool" >/dev/null || { printf 'Missing required program: %s\n' "$tool" >&2; exit 1; }
 done
-if [[ $mode == browser ]]; then
+if [[ $mode != manual ]]; then
   command -v mkfifo >/dev/null || { printf 'Missing required program: mkfifo\n' >&2; exit 1; }
   [[ -f browser-tests/node_modules/@playwright/test/cli.js && -f browser-tests/package-lock.json ]] || { printf 'Reviewed Playwright lockfile and local installation are required.\n' >&2; exit 1; }
 fi
 [[ $(node --version) == v24.24.0 ]] || { printf 'Node.js 24.24.0 is required.\n' >&2; exit 1; }
-if [[ $mode == browser ]]; then
+if [[ $mode != manual ]]; then
   node browser-tests/chromium-preflight.js || { printf 'Chromium could not start; host test environment was not created.\n' >&2; exit 1; }
 fi
 [[ $(podman info --format '{{.Host.Security.Rootless}}') == true ]] || { printf 'Rootless Podman is required.\n' >&2; exit 1; }
@@ -114,8 +124,14 @@ fi
 [[ -z $(find modules sidecar -type l -print -quit) ]] || { printf 'Symlinks in modules or sidecar are not supported.\n' >&2; exit 1; }
 before=$(candidate_hash)
 printf 'HEAD: %s\nCandidate before: %s\n' "$(git rev-parse HEAD)" "$before"
-printf 'Running full Node.js test suite, including socket tests...\n'
-node --test sidecar/test/*.test.js
+if [[ $mode == visual ]]; then
+  printf 'Visual-only mode: full Node.js regression remains pending.\n'
+elif [[ $mode == focused ]]; then
+  printf 'Focused browser mode: full Node.js regression remains pending.\n'
+else
+  printf 'Running full Node.js test suite, including socket tests...\n'
+  node --test sidecar/test/*.test.js
+fi
 [[ $(candidate_hash) == "$before" ]] || { printf 'Candidate changed during tests.\n' >&2; exit 1; }
 
 dir=$(mktemp -d /tmp/baby-care-qualification.XXXXXXXX)
@@ -127,6 +143,7 @@ for kind in container network; do
   else code=$?; [[ $code == 1 ]] || { printf 'Cannot check %s: %s\n' "$kind" "$resource" >&2; exit 1; }; fi
 done
 mkdir -m 700 "$dir/data"
+if [[ $mode == visual ]]; then node browser-tests/seed-visual.js "$dir/data"; fi
 cp -R modules "$dir/modules"
 chmod 755 "$dir" "$dir/modules"
 podman network create --internal "$network" >/dev/null
@@ -159,9 +176,11 @@ restart_yuvomi() {
 wait_http http://127.0.0.1:13000/health
 start_sidecar() {
   [[ -z $sidecar_pid ]] || { printf 'Sidecar already running.\n'; return 0; }
+  local -a clock_args=()
+  if [[ $mode == visual ]]; then clock_args=(--import ./browser-tests/visual-clock.js); fi
   YUVOMI_INTERNAL_URL=http://127.0.0.1:13000 ALLOWED_ORIGIN=http://127.0.0.1:13002 \
     DATA_PATH="$dir/data/baby-care.sqlite" HOST=127.0.0.1 PORT=13001 \
-    node sidecar/src/server.js >"$dir/sidecar.log" 2>&1 &
+    node "${clock_args[@]}" sidecar/src/server.js >"$dir/sidecar.log" 2>&1 &
   sidecar_pid=$!
   wait_http http://127.0.0.1:13001/api/extensions/baby-care/health "$sidecar_pid"
   printf 'Sidecar ready.\n'
@@ -186,10 +205,10 @@ caddy run --config "$dir/Caddyfile" --adapter caddyfile >"$dir/caddy.log" 2>&1 &
 caddy_pid=$!
 wait_http http://127.0.0.1:13002/health "$caddy_pid"
 wait_http http://127.0.0.1:13002/api/extensions/baby-care/health "$caddy_pid"
-if [[ $mode == browser ]]; then
+if [[ $mode != manual ]]; then
   mkfifo -m 600 "$dir/control"
   exec 3<>"$dir/control"
-  BABY_CARE_CONTROL_FIFO="$dir/control" node browser-tests/node_modules/@playwright/test/cli.js test --config browser-tests/playwright.config.js &
+  BABY_CARE_CONTROL_FIFO="$dir/control" BABY_CARE_VISUAL_CANDIDATE="$before" node browser-tests/node_modules/@playwright/test/cli.js test --config browser-tests/playwright.config.js "${browser_args[@]}" &
   browser_pid=$!
   while kill -0 "$browser_pid" 2>/dev/null; do
     if IFS= read -r -t 1 action <&3; then

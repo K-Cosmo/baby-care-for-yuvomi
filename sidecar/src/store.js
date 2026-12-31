@@ -16,11 +16,11 @@ const instant = value => {
   return new Date(parsed).toISOString();
 };
 
-export function validateEvent(input, now = Date.now()) {
+export function validateEvent(input, now = Date.now(), previous = null) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('invalid_input');
   if (Object.keys(input).some(k => !['id', 'childId', 'type', 'startedAt', 'endedAt', 'details', 'notes'].includes(k))) fail('invalid_input');
   const { id, childId, type, details } = input;
-  if (typeof id !== 'string' || !uuid.test(id) || !Number.isSafeInteger(childId) || childId < 1 || !['breastfeeding', 'bottle', 'diaper', 'sleep', 'note'].includes(type)) fail('invalid_input');
+  if (typeof id !== 'string' || !uuid.test(id) || !Number.isSafeInteger(childId) || childId < 1 || !['breastfeeding', 'bottle', 'complementary_food', 'diaper', 'sleep', 'note'].includes(type)) fail('invalid_input');
   const startedAt = instant(input.startedAt);
   const endedAt = input.endedAt == null ? null : instant(input.endedAt);
   if (Date.parse(startedAt) > now || (endedAt && Date.parse(endedAt) > now)) fail('invalid_input');
@@ -28,8 +28,10 @@ export function validateEvent(input, now = Date.now()) {
   if (!['sleep', 'breastfeeding'].includes(type) && endedAt !== null) fail('invalid_input');
   if (!details || typeof details !== 'object' || Array.isArray(details)) fail('invalid_input');
   const keys = Object.keys(details);
+  const validAmount = (value, key) => Number.isFinite(value) && value >= 0 && value <= 2000 && (Number.isInteger(value) || (previous?.type === type && previous.details?.[key] === value));
   if (type === 'breastfeeding' && (keys.some(k => !['side', 'durationUnknown'].includes(k)) || !['left', 'right', 'both', 'unknown'].includes(details.side) || ('durationUnknown' in details && (details.durationUnknown !== true || endedAt !== null)))) fail('invalid_input');
-  if (type === 'bottle' && (keys.some(k => !['ml', 'milkType'].includes(k)) || !Number.isFinite(details.ml) || details.ml < 0 || details.ml > 2000 || (details.milkType != null && !['breastmilk', 'formula', 'mixed', 'other'].includes(details.milkType)))) fail('invalid_input');
+  if (type === 'bottle' && (keys.some(k => !['ml', 'milkType'].includes(k)) || !validAmount(details.ml, 'ml') || (details.milkType != null && !['breastmilk', 'formula', 'mixed', 'other'].includes(details.milkType)))) fail('invalid_input');
+  if (type === 'complementary_food' && (keys.some(k => !['food', 'grams'].includes(k)) || typeof details.food !== 'string' || !details.food.trim() || details.food.length > 200 || ('grams' in details && !validAmount(details.grams, 'grams')))) fail('invalid_input');
   if (type === 'diaper' && (keys.length !== 1 || !['wet', 'stool', 'both'].includes(details.kind))) fail('invalid_input');
   if (['sleep', 'note'].includes(type) && keys.length) fail('invalid_input');
   const notes = input.notes ?? '';
@@ -92,7 +94,8 @@ export function openStore(path, { now = Date.now } = {}) {
     createChild: () => tx(() => { if (db.prepare('SELECT 1 FROM children LIMIT 1').get()) fail('conflict'); db.prepare('INSERT INTO children(created_at) VALUES(?)').run(new Date().toISOString()); return db.prepare('SELECT id, created_at AS createdAt FROM children ORDER BY id DESC LIMIT 1').get(); }),
     removeChild: id => tx(() => { if (!db.prepare('DELETE FROM children WHERE id=?').run(id).changes) fail('not_found'); }),
     create: (input, creator) => tx(() => {
-      const e = validateEvent(input, now()), payload = createHash('sha256').update(JSON.stringify(e)).digest('hex');
+      const previous = typeof input?.id === 'string' && uuid.test(input.id) ? get(input.id.toLowerCase()) : null;
+      const e = validateEvent(input, now(), previous), payload = createHash('sha256').update(JSON.stringify(e)).digest('hex');
       if (!db.prepare('SELECT 1 FROM children WHERE id=?').get(e.childId)) fail('not_found');
       const prev = db.prepare('SELECT payload FROM requests WHERE id=?').get(e.id);
       if (prev) { const result = get(e.id); if (prev.payload !== payload || !result) fail('conflict'); return result; }
@@ -105,14 +108,14 @@ export function openStore(path, { now = Date.now } = {}) {
     update: (id, revision, input) => tx(() => {
       const prior = get(id); if (!prior) fail('not_found');
       if (!Number.isSafeInteger(revision) || revision !== prior.revision) fail('stale_revision');
-      const e = validateEvent(input, now()); if (e.id !== id || e.childId !== prior.childId || e.type !== prior.type) fail('invalid_input');
+      const e = validateEvent(input, now(), prior); if (e.id !== id || e.childId !== prior.childId || e.type !== prior.type) fail('invalid_input');
       overlap(e);
       db.prepare('UPDATE events SET started_at=?,ended_at=?,details=?,notes=?,updated_at=?,revision=revision+1 WHERE id=?').run(e.startedAt, e.endedAt, JSON.stringify(e.details), e.notes, new Date().toISOString(), id);
       return get(id);
     }),
     remove: (id, revision) => tx(() => { const prior = get(id); if (!prior) fail('not_found'); if (!Number.isSafeInteger(revision) || prior.revision !== revision) fail('stale_revision'); db.prepare('DELETE FROM events WHERE id=?').run(id); }),
     active: id => db.prepare("SELECT * FROM events WHERE child_id=? AND ended_at IS NULL AND type IN ('sleep','breastfeeding') AND COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 ORDER BY started_at DESC,id DESC").all(id).map(row),
-    latest: id => ['breastfeeding', 'bottle', 'diaper', 'sleep', 'note'].map(type => row(db.prepare('SELECT * FROM events WHERE child_id=? AND type=? ORDER BY started_at DESC,id DESC LIMIT 1').get(id, type))).filter(Boolean),
+    latest: id => ['breastfeeding', 'bottle', 'complementary_food', 'diaper', 'sleep', 'note'].map(type => row(db.prepare('SELECT * FROM events WHERE child_id=? AND type=? ORDER BY started_at DESC,id DESC LIMIT 1').get(id, type))).filter(Boolean),
     sleepNeighbors: (id, from, to) => {
       const a = instant(from), b = instant(to); if (a >= b) fail('invalid_input');
       const before = row(db.prepare("SELECT * FROM events WHERE child_id=? AND type='sleep' AND started_at < ? ORDER BY started_at DESC,id DESC LIMIT 1").get(id, a));

@@ -1,6 +1,6 @@
 import { getFormatLocale, getLocale, t } from '/i18n.js';
-import { localInput, localDay, fromLocal, boundaries, sameLocal, periodBoundaries, elapsedParts, timelineTicks, hasOffsetTransition } from './time.js';
-import { orderedEvents, barPercentages } from './summary.js';
+import { localInput, localDay, fromLocal, boundaries, sameLocal, periodBoundaries, formatDuration, timelineTicks, hasOffsetTransition } from './time.js';
+import { orderedEvents, lineSegments, formatFoodAmount } from './summary.js';
 
 const prefix = '/api/extensions/baby-care';
 const label = key => t('extensions.baby-care.' + key);
@@ -18,8 +18,8 @@ export async function render(container, { signal } = {}) {
   const body = el('div', null, { className: 'app-page__body baby-care' });
   const status = el('p', label('loading'), { className: 'baby-care__status' }); status.setAttribute('role', 'status');
   const retry = el('button', label('retry'), { type: 'button', hidden: true });
-  const nav = el('div', null, { className: 'baby-care__tabs' }); nav.setAttribute('role', 'tablist'); nav.setAttribute('aria-label', label('sections'));
-  const views = ['overview', 'nutrition', 'sleep', 'diapers', 'history'];
+  const nav = el('div', null, { className: 'baby-care__tabs', tabIndex: -1 }); nav.setAttribute('role', 'tablist'); nav.setAttribute('aria-label', label('sections'));
+  const views = ['overview', 'nutrition', 'sleep', 'diapers', 'history', 'statistics'];
   const panels = {}, tabs = {};
   let selectedView = 'overview', onTabChanged = () => {};
   for (const name of views) {
@@ -49,20 +49,27 @@ export async function render(container, { signal } = {}) {
   }
   selectTab('overview');
   const noChild = el('p', label('noChild'), { className: 'baby-care__notice', hidden: true });
-  const settingsLink = el('a', label('childSettings'), { href: '/settings/modules/ext/baby-care', className: 'btn btn--secondary', hidden: true });
   const contextBar = el('div', null, { className: 'baby-care__context' });
-  contextBar.append(status, retry, settingsLink);
-  const capture = el('section', null, { className: 'baby-care__capture', hidden: true });
-  const formHeading = el('h2', label('newEvent'), { tabIndex: -1 });
+  contextBar.append(status, retry);
+  const quickRegion = el('section', null, { className: 'baby-care__section baby-care__capture-zone' });
+  const quick = el('div', null, { className: 'baby-care__actions' });
+  quickRegion.append(el('h2', label('quickCapture')), quick);
+  const capture = el('dialog', null, { className: 'baby-care__capture', hidden: true });
+  capture.setAttribute('aria-labelledby', 'baby-care-dialog-title');
+  const formHeading = el('h2', label('newEvent'), { tabIndex: -1, id: 'baby-care-dialog-title' });
   const form = el('form', null, { className: 'baby-care__form' });
   const fields = el('fieldset', null, { className: 'baby-care__fields' });
   const formActions = el('div', null, { className: 'baby-care__form-actions' });
   const formStatus = el('p', null, { className: 'baby-care__form-status' }); formStatus.setAttribute('role', 'status');
-  capture.append(formHeading, form);
-  body.append(contextBar, noChild, nav, capture, ...views.map(name => panels[name]));
+  const closeDialog = el('button', null, { type: 'button', className: 'btn btn--secondary baby-care__icon-button', title: label('close') });
+  closeDialog.setAttribute('aria-label', label('close'));
+  if (window.lucide?.createIcons) { const icon = el('i'); icon.setAttribute('data-lucide', 'x'); icon.setAttribute('aria-hidden', 'true'); closeDialog.append(icon); } else closeDialog.textContent = '×';
+  const dialogHeader = el('div', null, { className: 'baby-care__dialog-header' }); dialogHeader.append(formHeading, closeDialog);
+  capture.append(dialogHeader, form);
+  body.append(contextBar, noChild, quickRegion, nav, capture, ...views.map(name => panels[name]));
   container.replaceChildren(toolbar, body);
 
-  const types = ['breastfeeding', 'bottle', 'diaper', 'sleep', 'note'];
+  const types = ['breastfeeding', 'bottle', 'complementary_food', 'diaper', 'sleep', 'note'];
   const select = options => { const node = el('select'); for (const key of options) node.append(el('option', label(key), { value: key })); return node; };
   const segmented = (key, options, initial) => {
     const group = el('fieldset', null, { className: 'baby-care__segments' });
@@ -82,46 +89,69 @@ export async function render(container, { signal } = {}) {
   const started = el('input', null, { type: 'datetime-local', step: '60', required: true });
   const ended = el('input', null, { type: 'datetime-local', step: '60' });
   const ml = el('input', null, { type: 'number', min: '0', max: '2000', step: '1', inputMode: 'numeric' });
+  const food = el('input', null, { type: 'text', maxLength: 200 });
+  const grams = el('input', null, { type: 'number', min: '0', max: '2000', step: '1', inputMode: 'numeric' });
   const notes = el('textarea', null, { maxLength: 2000, rows: 2 });
   const field = (key, input) => { const node = el('label', label(key), { className: `baby-care__field baby-care__field--${key}` }); node.append(input); fields.append(node); return node; };
   fields.append(type); const modeField = field('breastfeedingMode', breastfeedingMode);
   const startField = field('start', started); const endField = field('endOptional', ended);
   const side = segmented('side', ['left', 'right', 'both', 'unknown'], 'unknown');
   const mlField = field('volume', ml), milkField = field('milk', milk);
+  const foodField = field('foodName', food), gramsField = field('foodGrams', grams);
+  const legacyNotice = el('p', label('legacyQuantity'), { id: 'baby-care-legacy-quantity', className: 'baby-care__field-hint', hidden: true });
+  fields.append(legacyNotice);
   const diaper = segmented('diaperKind', ['wet', 'stool', 'both'], 'wet');
   const sideField = side.group, diaperField = diaper.group;
   const notesField = field('notesOptional', notes);
   const save = el('button', label('save'), { type: 'submit', className: 'btn btn--primary' });
   const cancel = el('button', label('cancel'), { type: 'button' }); formActions.append(cancel, save); form.append(fields, formStatus, formActions);
   let child = null, access = 'read', admin = false, token = '', actorId = null, editing = null, draftId = crypto.randomUUID(), draftChildId = null, openedAt = null;
-  let captureOpen = false, writing = false, dayEvents = [], next = null, historyPages = 1, todayPartial = false, loading = false, refreshPending = false, historyRequest = 0;
+  let captureOpen = false, writing = false, authorizationBlocked = false, initialDraft = '', dialogInvoker = null, remoteNotice = false, dayEvents = [], next = null, historyPages = 1, todayPartial = false, todayEvents = [], todayCursor = null, todayPages = 10, todayVisible = 10, todayKey = '', todayRequest = 0, loading = false, refreshPending = false, historyRequest = 0, dataRevision = 0;
   const showFields = () => {
     modeField.hidden = type.value !== 'breastfeeding';
     endField.hidden = type.value !== 'sleep' && !(type.value === 'breastfeeding' && breastfeedingMode.value === 'knownEnd');
     ended.required = type.value === 'breastfeeding' && breastfeedingMode.value === 'knownEnd';
     startField.firstChild.nodeValue = label(['sleep', 'breastfeeding'].includes(type.value) ? 'startTime' : 'eventTime');
     endField.firstChild.nodeValue = label(type.value === 'breastfeeding' ? 'endTime' : 'endOptional');
+    save.textContent = label(!editing && (type.value === 'sleep' && !ended.value || type.value === 'breastfeeding' && breastfeedingMode.value === 'liveTimer') ? 'startTimer' : 'save');
     sideField.hidden = type.value !== 'breastfeeding'; mlField.hidden = milkField.hidden = type.value !== 'bottle'; diaperField.hidden = type.value !== 'diaper';
+    foodField.hidden = gramsField.hidden = type.value !== 'complementary_food'; food.required = type.value === 'complementary_food';
     ml.required = type.value === 'bottle'; notes.required = type.value === 'note';
     notesField.firstChild.nodeValue = label(type.value === 'note' ? 'notes' : 'notesOptional');
   };
-  const reset = () => { form.reset(); editing = null; draftId = crypto.randomUUID(); captureOpen = false; capture.hidden = true; formStatus.textContent = ''; };
-  const message = error => label(({ conflict: 'conflict', overlap: 'overlap', active_timer: 'activeTimerConflict', stale_revision: 'staleRevision', invalid_time: 'invalidTime', invalid_input: 'invalidInput', session_changed: 'sessionChanged', denied: 'denied' })[error] || 'unavailable');
-  function setWriting(value) {
-    writing = value; fields.disabled = value; save.disabled = value; cancel.disabled = value;
-    for (const node of body.querySelectorAll('[data-write-action]')) node.disabled = value || !child || access !== 'write';
+  const draftValue = () => JSON.stringify([type.value, breastfeedingMode.value, started.value, ended.value, side.value, ml.value, milk.value, food.value, grams.value, diaper.value, notes.value]);
+  const dirty = () => captureOpen && draftValue() !== initialDraft;
+  let unloadArmed = false;
+  const warnUnload = event => { event.preventDefault(); event.returnValue = ''; };
+  function syncUnloadGuard() {
+    const needed = dirty();
+    if (needed && !unloadArmed) { window.addEventListener('beforeunload', warnUnload); unloadArmed = true; }
+    else if (!needed && unloadArmed) { window.removeEventListener('beforeunload', warnUnload); unloadArmed = false; }
   }
-  function openCapture(kind, event = null, kindValue = null) {
-    if (writing) return;
-    if (captureOpen) reset();
+  const reset = () => { form.reset(); editing = null; draftId = crypto.randomUUID(); captureOpen = false; syncUnloadGuard(); if (capture.open) capture.close(); capture.hidden = true; formStatus.textContent = ''; const previous = dialogInvoker; dialogInvoker = null; if (previous?.isConnected) previous.focus(); else tabs[selectedView]?.focus(); };
+  const requestClose = () => { if (writing || (dirty() && !window.confirm(label('confirmDiscard')))) return false; reset(); return true; };
+  const message = error => label(({ conflict: 'conflict', overlap: 'overlap', active_timer: 'activeTimerConflict', stale_revision: 'staleRevision', invalid_time: 'invalidTime', future_time: 'futureTime', end_before_start: 'endBeforeStart', invalid_input: 'invalidInput', session_changed: 'sessionChanged', denied: 'denied' })[error] || 'unavailable');
+  function setWriting(value) {
+    writing = value; fields.disabled = value; save.disabled = value || !child || access !== 'write' || authorizationBlocked; cancel.disabled = value; closeDialog.disabled = value;
+    for (const node of body.querySelectorAll('[data-write-action]')) node.disabled = value || !child || access !== 'write' || authorizationBlocked;
+  }
+  function openCapture(kind, event = null, kindValue = null, invoker = document.activeElement) {
+    if (writing || !child || access !== 'write' || authorizationBlocked) return;
+    if (captureOpen && !requestClose()) return;
+    dialogInvoker = invoker;
     form.reset(); editing = event; draftChildId = child.id; type.value = kind; captureOpen = true; capture.hidden = false;
     openedAt = new Date();
     started.value = event ? localInput(new Date(event.startedAt)) : localInput(openedAt);
     ended.value = event?.endedAt ? localInput(new Date(event.endedAt)) : '';
-    side.value = event?.details.side || 'unknown'; ml.value = event?.details.ml ?? ''; milk.value = event?.details.milkType || 'unknown'; diaper.value = event?.details.kind || kindValue || 'wet'; notes.value = event?.notes || '';
+    side.value = event?.details.side || 'unknown'; ml.value = event?.details.ml ?? ''; milk.value = event?.details.milkType || 'unknown'; food.value = event?.details.food ?? ''; grams.value = event?.details.grams ?? ''; diaper.value = event?.details.kind || kindValue || 'wet'; notes.value = event?.notes || '';
+    ml.step = event?.type === 'bottle' && !Number.isInteger(event.details.ml) ? 'any' : '1';
+    grams.step = event?.type === 'complementary_food' && event.details.grams !== undefined && !Number.isInteger(event.details.grams) ? 'any' : '1';
+    legacyNotice.hidden = ml.step !== 'any' && grams.step !== 'any';
+    ml.setAttribute('aria-describedby', ml.step === 'any' ? legacyNotice.id : '');
+    grams.setAttribute('aria-describedby', grams.step === 'any' ? legacyNotice.id : '');
     breastfeedingMode.value = event?.details.durationUnknown ? 'unknownDuration' : event?.endedAt ? 'knownEnd' : 'liveTimer';
     formHeading.textContent = event ? `${label('edit')}: ${label(kind)}` : label(kind);
-    formStatus.textContent = ''; showFields(); capture.scrollIntoView({ block: 'nearest' }); formHeading.focus({ preventScroll: true });
+    formStatus.textContent = ''; showFields(); initialDraft = draftValue(); capture.showModal(); formHeading.focus({ preventScroll: true });
   }
   async function request(path, options = {}) {
     const response = await fetch(prefix + path, { credentials: 'same-origin', cache: 'no-store', signal, ...options });
@@ -130,7 +160,9 @@ export async function render(container, { signal } = {}) {
     return result;
   }
   async function refreshToken() {
-    const csrf = await request('/csrf');
+    let csrf;
+    try { csrf = await request('/csrf'); } catch (error) { if (error.message === 'denied') authorizationBlocked = true; throw error; }
+    authorizationBlocked = false;
     const changed = actorId !== null && actorId !== csrf.userId;
     if (changed) reset();
     actorId = csrf.userId; token = csrf.token; access = csrf.access; admin = csrf.admin;
@@ -139,20 +171,37 @@ export async function render(container, { signal } = {}) {
   async function write(path, method, data) {
     const previousActor = actorId; await refreshToken();
     if (previousActor !== null && actorId !== previousActor) throw Error('session_changed');
-    return request(path, { method, headers: { 'content-type': 'application/json', 'x-baby-care-csrf': token }, body: JSON.stringify(data) });
+    const result = await request(path, { method, headers: { 'content-type': 'application/json', 'x-baby-care-csrf': token }, body: JSON.stringify(data) });
+    dataRevision++; historyRequest++; todayRequest++; statisticsRequest++;
+    return result;
   }
   const formatNumber = value => new Intl.NumberFormat(getFormatLocale()).format(value);
-  function describe(event, omitType = false) {
+  const durationText = milliseconds => formatDuration(milliseconds, getLocale());
+  const foodAmount = value => formatFoodAmount(value, getLocale(), label('foodAmountUnknown'));
+  const bottleAmount = value => formatFoodAmount(value, getFormatLocale(), '', 'ml');
+  function eventInfo(container, event) {
     const time = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(event.startedAt));
-    const detail = event.type === 'breastfeeding' ? label(event.details.side) : event.type === 'diaper' ? label(event.details.kind) : event.type === 'bottle' ? `${formatNumber(event.details.ml)} ml · ${label(event.details.milkType || 'unknown')}` : '';
     const duration = event.endedAt ? Math.max(0, Math.floor((Date.parse(event.endedAt) - Date.parse(event.startedAt)) / 60000)) : null;
-    return [omitType ? '' : label(event.type), time, detail, duration !== null ? `${formatNumber(duration)} ${label('minutes')}` : event.details.durationUnknown ? label('durationUnknownLabel') : '', event.notes].filter(Boolean).join(' · ');
+    const heading = event.type === 'complementary_food' ? event.details.food : label(event.type);
+    container.append(el('h3', heading, { className: 'baby-care__event-title' }));
+    const details = el('div', null, { className: 'baby-care__event-details' });
+    if (event.type === 'complementary_food') details.append(el('span', label(event.type), { className: 'baby-care__event-secondary' }));
+    if (event.type === 'breastfeeding') details.append(el('span', label(event.details.side), { className: 'baby-care__event-secondary' }));
+    if (event.type === 'diaper') details.append(el('span', label(event.details.kind), { className: 'baby-care__event-secondary' }));
+    if (event.type === 'bottle') {
+      details.append(el('strong', bottleAmount(event.details.ml), { className: 'baby-care__event-amount' }), el('span', label(event.details.milkType || 'unknown'), { className: 'baby-care__event-secondary' }));
+    }
+    if (event.type === 'complementary_food') details.append(el(event.details.grams === undefined ? 'span' : 'strong', foodAmount(event.details.grams), { className: event.details.grams === undefined ? 'baby-care__event-secondary' : 'baby-care__event-amount' }));
+    if (duration !== null) details.append(el('strong', durationText(duration * 60000), { className: 'baby-care__event-amount' }));
+    else if (event.details.durationUnknown) details.append(el('span', label('durationUnknownLabel'), { className: 'baby-care__event-secondary' }));
+    container.append(details, el('time', time, { className: 'baby-care__event-secondary', dateTime: event.startedAt }));
+    if (event.notes) container.append(el('p', event.notes, { className: 'baby-care__event-note' }));
   }
   function card(event, active = false, editable = true) {
-    const node = el('article', null, { className: `baby-care__event baby-care__${event.type}` });
+    const node = el('article', null, { className: `baby-care__event baby-care__${event.type}` }); node.dataset.eventId = event.id;
     const content = el('div', null, { className: 'baby-care__event-content' });
     const actions = el('div', null, { className: 'baby-care__event-actions' });
-    content.append(el('p', describe(event))); node.append(content, actions);
+    eventInfo(content, event); node.append(content, actions);
     if (active) {
       node.dataset.active = 'true';
       const elapsed = el('p', null, { className: 'baby-care__elapsed' }); elapsed.dataset.startedAt = event.startedAt; content.append(elapsed);
@@ -165,48 +214,76 @@ export async function render(container, { signal } = {}) {
       }, { signal }); stop.dataset.writeAction = ''; stop.disabled = writing; actions.append(stop); }
     }
     if (editable && access === 'write') {
-      const change = el('button', label('edit'), { type: 'button' }); change.addEventListener('click', () => openCapture(event.type, event), { signal });
-      change.dataset.writeAction = ''; change.disabled = writing; actions.append(change);
-      if (!active) { const remove = el('button', label('delete'), { type: 'button', className: 'btn btn--danger-outline' }); remove.addEventListener('click', async () => {
-        if (writing) return;
-        if (!window.confirm(label('confirmDelete'))) return;
-        setWriting(true);
-        try { await write('/events/' + event.id, 'DELETE', { revision: event.revision }); if (editing?.id === event.id) reset(); await refresh(); }
-        catch (error) { status.textContent = message(error.message); }
-        finally { setWriting(false); }
-      }, { signal }); remove.dataset.writeAction = ''; remove.disabled = writing; actions.append(remove); }
+      const iconButton = (key, iconName, fallback, className = 'btn btn--secondary baby-care__icon-button') => {
+        const button = el('button', null, { type: 'button', className, title: label(key) });
+        button.setAttribute('aria-label', `${label(key)}: ${event.type === 'complementary_food' ? event.details.food : label(event.type)}`);
+        if (window.lucide?.createIcons) { const icon = el('i'); icon.setAttribute('data-lucide', iconName); icon.setAttribute('aria-hidden', 'true'); button.append(icon); }
+        else button.textContent = fallback;
+        button.dataset.writeAction = ''; button.disabled = writing; return button;
+      };
+      const change = iconButton('edit', 'pencil', '✎');
+      change.addEventListener('click', () => openCapture(event.type, event, null, change), { signal }); actions.append(change);
+      if (!active) {
+        const remove = iconButton('delete', 'trash-2', '🗑', 'btn btn--danger-outline baby-care__icon-button');
+        remove.addEventListener('click', async () => {
+          if (writing || !window.confirm(label('confirmDelete'))) return;
+          setWriting(true);
+          try { await write('/events/' + event.id, 'DELETE', { revision: event.revision }); if (editing?.id === event.id) reset(); await refresh(); }
+          catch (error) { status.textContent = message(error.message); }
+          finally { setWriting(false); }
+        }, { signal }); actions.append(remove);
+      }
     }
     return node;
   }
   const section = (panel, title) => { const node = el('section', null, { className: 'baby-care__section' }); node.append(el('h2', label(title))); panel.append(node); return node; };
-  const current = el('div'); section(panels.overview, 'current').append(current);
-  const quick = el('div', null, { className: 'baby-care__actions' }); section(panels.overview, 'quickCapture').append(quick);
+  const current = el('div'); const currentSection = section(panels.overview, 'current'); currentSection.hidden = true; currentSection.append(current);
   const overviewStatistics = el('div', null, { className: 'baby-care__statistics' });
-  section(panels.overview, 'statistics').append(overviewStatistics);
-  const latest = el('div', null, { className: 'baby-care__grid' }); section(panels.overview, 'lastRecorded').append(latest);
-  const recent = el('div'); section(panels.overview, 'recentEvents').append(recent);
+  section(panels.overview, 'todayOverview').append(overviewStatistics);
+  const recent = el('div'); const recentMore = el('button', label('moreToday'), { type: 'button', hidden: true });
+  section(panels.overview, 'todayEntries').append(recent, recentMore);
   const categoryNodes = {};
-  for (const [view, kinds] of [['nutrition', ['breastfeeding', 'bottle']], ['sleep', ['sleep']], ['diapers', ['diaper']]]) {
-    const actions = el('div', null, { className: 'baby-care__actions' });
+  for (const [view, kinds] of [['nutrition', ['breastfeeding', 'bottle', 'complementary_food']], ['sleep', ['sleep']], ['diapers', ['diaper']]]) {
     const active = el('div'), last = el('div'), history = el('div');
-    section(panels[view], 'quickCapture').append(actions);
     if (view === 'sleep') section(panels[view], 'current').append(active);
-    categoryNodes[view] = { kinds, actions, active, last, history };
+    categoryNodes[view] = { kinds, active, last, history };
   }
-  const statisticsNodes = {};
-  let statisticsMode = 'day', statisticsDate = localDay(new Date()), statisticsRequest = 0;
+  const statisticsNodes = {}, compactNodes = {};
+  let statisticsMode = 'day', statisticsDate = localDay(new Date()), statisticsRequest = 0, selectedStatistics = 'nutrition';
+  const controls = el('div', null, { className: 'baby-care__statistics-controls' });
+  const dayButton = el('button', label('day'), { type: 'button' }), weekButton = el('button', label('week'), { type: 'button' });
+  const previous = el('button', '‹', { type: 'button', title: label('previousPeriod') }), nextPeriod = el('button', '›', { type: 'button', title: label('nextPeriod') });
+  previous.setAttribute('aria-label', label('previousPeriod')); nextPeriod.setAttribute('aria-label', label('nextPeriod'));
+  const periodLabel = el('strong', null, { className: 'baby-care__period-label' });
+  const dateInput = el('input', null, { type: 'date', value: statisticsDate, max: localDay(new Date()) });
+  const statisticsDateLabel = el('label', label('statisticsDate')); statisticsDateLabel.append(dateInput);
+  const datePicker = el('details', null, { className: 'baby-care__period-picker' });
+  const pickerSummary = el('summary', null); const calendarIcon = el('i'); calendarIcon.setAttribute('data-lucide', 'calendar-days'); calendarIcon.setAttribute('aria-hidden', 'true');
+  pickerSummary.append(calendarIcon, periodLabel); pickerSummary.setAttribute('title', label('statisticsDate')); datePicker.append(pickerSummary, statisticsDateLabel);
+  const modeControls = el('div', null, { className: 'baby-care__period-mode' }); modeControls.append(dayButton, weekButton);
+  const periodControls = el('div', null, { className: 'baby-care__period-navigation' }); periodControls.append(previous, datePicker, nextPeriod);
+  controls.append(modeControls, periodControls);
+  const statisticsCategories = el('div', null, { className: 'baby-care__statistics-controls' });
+  panels.statistics.append(controls, statisticsCategories);
+  const changePeriod = amount => {
+    const [y, m, d] = statisticsDate.split('-').map(Number);
+    const next = new Date(y, m - 1, d + amount * (statisticsMode === 'week' ? 7 : 1));
+    const today = localDay(new Date()); statisticsDate = localDay(next) > today ? today : localDay(next); loadStatistics();
+  };
+  previous.addEventListener('click', () => changePeriod(-1), { signal });
+  nextPeriod.addEventListener('click', () => changePeriod(1), { signal });
+  dayButton.addEventListener('click', () => { statisticsMode = 'day'; loadStatistics(); }, { signal });
+  weekButton.addEventListener('click', () => { statisticsMode = 'week'; loadStatistics(); }, { signal });
+  dateInput.addEventListener('change', () => { const today = localDay(new Date()); statisticsDate = dateInput.value && dateInput.value <= today ? dateInput.value : today; loadStatistics(); }, { signal });
   for (const view of ['nutrition', 'sleep', 'diapers']) {
-    const region = section(panels[view], 'statistics');
-    const controls = el('div', null, { className: 'baby-care__statistics-controls' });
-    const dayButton = el('button', label('day'), { type: 'button' }), weekButton = el('button', label('week'), { type: 'button' });
-    const dateInput = el('input', null, { type: 'date', value: statisticsDate });
-    const dateLabel = el('label', label('statisticsDate')); dateLabel.append(dateInput);
-    const output = el('div', null, { className: 'baby-care__statistics', role: 'status' });
-    controls.append(dayButton, weekButton, dateLabel); region.append(controls, el('p', `${label('timeZone')}: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`), output);
-    statisticsNodes[view] = { dayButton, weekButton, dateInput, output };
-    dayButton.addEventListener('click', () => { statisticsMode = 'day'; loadStatistics(); }, { signal });
-    weekButton.addEventListener('click', () => { statisticsMode = 'week'; loadStatistics(); }, { signal });
-    dateInput.addEventListener('change', () => { statisticsDate = dateInput.value; loadStatistics(); }, { signal });
+    const button = el('button', label(view), { type: 'button' });
+    button.setAttribute('aria-pressed', String(view === selectedStatistics)); statisticsCategories.append(button);
+    const region = section(panels.statistics, view); region.hidden = view !== selectedStatistics;
+    const output = el('div', null, { className: 'baby-care__statistics', role: 'status' }); region.append(output);
+    statisticsNodes[view] = { output, region, category: button };
+    button.addEventListener('click', () => { selectedStatistics = view; for (const [name, node] of Object.entries(statisticsNodes)) { node.region.hidden = name !== view; node.category.setAttribute('aria-pressed', String(name === view)); } loadStatistics(); }, { signal });
+    compactNodes[view] = el('div', null, { className: 'baby-care__statistics', role: 'status' });
+    section(panels[view], 'today').append(compactNodes[view]);
   }
   for (const [view, node] of Object.entries(categoryNodes)) {
     node.lastSection = section(panels[view], 'lastRecorded'); node.lastSection.append(node.last);
@@ -217,80 +294,197 @@ export async function render(container, { signal } = {}) {
   function statisticsBoundaries() {
     return periodBoundaries(statisticsDate, statisticsMode);
   }
-  function renderStatistics(view, result) {
-    const output = view === 'overview' ? overviewStatistics : statisticsNodes[view].output;
+  function renderStatistics(view, result, compact = false) {
+    const output = view === 'overview' ? overviewStatistics : compact ? compactNodes[view] : statisticsNodes[view].output;
     output.replaceChildren();
-    const metric = (title, value, icon, category) => {
+    const metric = (title, value, icon, category, quantity = false, status = false) => {
       const card = el('article', null, { className: `baby-care__metric baby-care__metric--${category}` });
       const heading = el('h3', null, { className: 'baby-care__metric-label' });
       const glyph = el('i'); glyph.setAttribute('data-lucide', icon); glyph.setAttribute('aria-hidden', 'true');
       heading.append(glyph, el('span', `${title}: `));
-      card.append(heading, el('strong', value, { className: 'baby-care__metric-value' }));
+      card.append(heading, el('strong', value, { className: `baby-care__metric-value${quantity ? ' baby-care__metric-value--quantity' : ''}${status ? ' baby-care__metric-value--status' : ''}` }));
       return card;
     };
     if (view === 'overview') {
-      const ago = instant => instant ? elapsedParts(Date.parse(result.asOf) - Date.parse(instant)).map(([unit, value]) => new Intl.NumberFormat(getLocale(), { style: 'unit', unit, unitDisplay: 'short' }).format(value)).join(' ') : label('notRecorded');
+      const ago = instant => instant ? durationText(Date.parse(result.asOf) - Date.parse(instant)) : label('notRecorded');
+      const day = result.days[0], sleep = day.sleep, recentSleep = latestEvents.find(event => event.type === 'sleep');
+      const start = recentSleep && Date.parse(recentSleep.startedAt), end = recentSleep?.endedAt && Date.parse(recentSleep.endedAt), from = Date.parse(day.from), to = Date.parse(day.to);
+      const recordedSleep = sleep.completedCount > 0 || sleep.completedMs > 0 || sleep.ongoingMs > 0 || !!(recentSleep && ((start >= from && start < to) || (start < from && (!end || end > from))));
+      const wakeSegments = sleep.timeline.complete ? sleep.timeline.segments.filter(segment => segment.kind === 'wake') : [];
+      const wakeMs = wakeSegments.reduce((sum, segment) => sum + Date.parse(segment.to) - Date.parse(segment.from), 0);
+      const duration = durationText;
       const cards = el('div', null, { className: 'baby-care__metrics' });
-      cards.append(metric(label('sinceMealStart'), ago(result.latestMealAt), 'milk', 'nutrition'), metric(label('sinceDiaper'), ago(result.latestDiaperAt), 'baby', 'diapers'), metric(label('sleepStatus'), label(result.activeSleep ? 'ongoingSleep' : 'noActiveSleep'), 'moon', 'sleep'), metric(label('sinceSleepEnd'), ago(result.lastSleepEndAt), 'sun', 'sleep'));
+      cards.append(metric(label('lastMealAgo'), ago(result.latestMealAt), 'milk', 'nutrition'), metric(label('diaperTotalToday'), day.diapers.total ? formatNumber(day.diapers.total) : label('notRecorded'), 'baby', 'diapers', false, !day.diapers.total), metric(label('sleepTotalToday'), recordedSleep ? duration(sleep.completedMs + sleep.ongoingMs) : label('notRecorded'), 'moon', 'sleep', false, !recordedSleep), metric(label('wakeTotalToday'), !sleep.timeline.complete ? label('partialToday') : wakeSegments.length ? duration(wakeMs) : label('notRecorded'), 'sun', 'sleep', false, !wakeSegments.length));
       output.append(cards); window.lucide?.createIcons?.({ el: output });
       return;
     }
     const totals = (field, key) => result.days.reduce((sum, day) => sum + day[field][key], 0);
-    const minutes = value => `${formatNumber(Math.floor(value / 60000))} ${label('minutes')}`;
-    const weeklyChart = (title, rows, kinds, describe) => {
+    const exactQuantity = (kind, fallback) => result.exactAmounts?.[kind] ?? fallback;
+    const minutes = durationText;
+    const weeklyChart = (title, rows, kinds, describe, unit, count, valueText, summaryText = '') => {
       const region = el('section', null, { className: 'baby-care__week-comparison' });
-      region.append(el('h3', title));
-      const chart = el('div', null, { className: 'baby-care__week-chart' }); chart.setAttribute('aria-hidden', 'true');
-      const percentages = barPercentages(rows);
-      const weekday = new Intl.DateTimeFormat(getLocale(), { weekday: 'short' });
-      for (const [index, day] of result.days.entries()) {
-        const column = el('div', null, { className: 'baby-care__week-column' });
-        const stack = el('div', null, { className: 'baby-care__week-stack' });
-        for (const [series, height] of percentages[index].entries()) {
-          const bar = el('span', null, { className: `baby-care__week-bar baby-care__week-bar--${kinds[series]}` });
-          bar.setAttribute('style', `height:${height}%`); stack.append(bar);
+      region.append(el('h3', `${title} · ${unit}`));
+      const today = localDay(new Date());
+      const values = result.days.map((day, index) => {
+        if (localDay(new Date(day.from)) > today || !count(day)) return null;
+        if (view === 'nutrition' && title === label('weeklyFood') && day.complementaryFood.unknownAmount) return null;
+        return rows[index].reduce((sum, value) => sum + value, 0);
+      });
+      const maximum = Math.max(0, ...values.filter(value => value !== null));
+      const chart = el('div', null, { className: 'baby-care__line-chart' });
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 700 180'); svg.setAttribute('preserveAspectRatio', 'none'); svg.setAttribute('aria-hidden', 'true');
+      const x = index => 50 + 100 * index, y = value => 150 - (maximum ? 120 * value / maximum : 0);
+      for (const coordinates of [{ x1: 25, y1: 30, x2: 25, y2: 150 }, { x1: 25, y1: 150, x2: 675, y2: 150 }]) {
+        const axisLine = document.createElementNS('http://www.w3.org/2000/svg', 'line'); axisLine.setAttribute('class', 'baby-care__line-axis');
+        for (const [key, value] of Object.entries(coordinates)) axisLine.setAttribute(key, value);
+        svg.append(axisLine);
+      }
+      for (const tick of [60, 90, 120]) {
+        const guide = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        guide.setAttribute('class', 'baby-care__line-guide');
+        for (const [key, value] of Object.entries({ x1: 25, y1: tick, x2: 675, y2: tick })) guide.setAttribute(key, value);
+        svg.append(guide);
+      }
+      for (const [from, to] of lineSegments(values)) {
+        for (const layer of ['outline', 'color']) {
+          const line = document.createElementNS('http://www.w3.org/2000/svg', 'line'); line.setAttribute('class', `baby-care__line-${layer}`);
+          for (const [key, value] of Object.entries({ x1: x(from), y1: y(values[from]), x2: x(to), y2: y(values[to]) })) line.setAttribute(key, value);
+          svg.append(line);
         }
-        column.append(stack, el('span', weekday.format(new Date(day.from)), { className: 'baby-care__week-label' })); chart.append(column);
       }
-      region.append(chart);
-      if (kinds.length > 1) {
-        const legend = el('div', null, { className: 'baby-care__legend' });
-        for (const kind of kinds) { const item = el('span'); const swatch = el('span', null, { className: `baby-care__legend-swatch baby-care__week-bar--${kind}` }); swatch.setAttribute('aria-hidden', 'true'); item.append(swatch, document.createTextNode(label(kind))); legend.append(item); }
-        region.append(legend);
+      chart.append(svg);
+      const targets = el('div', null, { className: 'baby-care__line-targets' });
+      const readout = el('p', label('selectPoint'), { className: 'baby-care__chart-readout' }); readout.setAttribute('aria-live', 'polite');
+      const dateFormat = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium' });
+      const weekdayFull = new Intl.DateTimeFormat(getLocale(), { weekday: 'long' });
+      const fullDate = day => `${weekdayFull.format(new Date(day.from))}, ${dateFormat.format(new Date(day.from))}`;
+      const selectDay = index => {
+        const day = result.days[index];
+        const description = values[index] !== null ? describe(day, index) : localDay(new Date(day.from)) > today ? label('futureDay') : count(day) ? label('foodAmountUnknown') : label('notRecorded');
+        readout.textContent = `${fullDate(day)}: ${description}`;
+        for (const button of targets.querySelectorAll('button')) button.setAttribute('aria-pressed', String(Number(button.getAttribute('data-day-index')) === index));
+      };
+      const selectAtPointer = event => {
+        const bounds = chart.getBoundingClientRect();
+        if (!bounds.width) return;
+        const index = Math.max(0, Math.min(6, Math.round(((event.clientX - bounds.left) / bounds.width * 700 - 50) / 100)));
+        selectDay(index);
+      };
+      chart.addEventListener('pointermove', event => { if (event.pointerType !== 'touch' && (event.movementX || event.movementY)) selectAtPointer(event); }, { signal });
+      chart.addEventListener('click', selectAtPointer, { signal });
+      for (const [index, day] of result.days.entries()) {
+        if (values[index] === null) continue;
+        const text = `${fullDate(day)}: ${describe(day, index)}`;
+        const marker = el('span', null, { className: 'baby-care__line-marker' });
+        marker.setAttribute('aria-hidden', 'true'); marker.setAttribute('data-day-index', String(index)); marker.setAttribute('style', `left:${x(index) / 7}%;top:${y(values[index]) / 1.8}%`); chart.append(marker);
+        const dayName = new Intl.DateTimeFormat(getLocale(), { weekday: 'short' }).format(new Date(day.from));
+        const point = el('button', dayName, { type: 'button', className: 'baby-care__line-point', title: text });
+        point.setAttribute('aria-label', text); point.setAttribute('data-day-index', String(index));
+        point.setAttribute('aria-pressed', 'false');
+        const select = () => selectDay(index);
+        point.addEventListener('focus', select, { signal });
+        point.addEventListener('click', select, { signal });
+        // Scrolling can synthesize mouseenter under a stationary pointer after keyboard focus.
+        point.addEventListener('pointermove', event => {
+          if (event.pointerType !== 'touch' && (event.movementX || event.movementY)) select();
+        }, { signal });
+        targets.append(point);
       }
+      const labels = el('div', null, { className: 'baby-care__line-labels' });
+      const german = getLocale().toLowerCase().startsWith('de');
+      const normalDays = german ? ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const compactDays = german ? normalDays : ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+      for (const day of result.days) {
+        const date = new Date(day.from), index = date.getDay(), future = localDay(date) > today;
+        const labelNode = el('span', null, { className: 'baby-care__weekday' });
+        labelNode.setAttribute('aria-label', weekdayFull.format(date));
+        if (future) labelNode.setAttribute('data-future', 'true');
+        for (const [variant, value] of [['normal', normalDays[index]], ['compact', compactDays[index]]]) {
+          const text = el('span', `${value}${future ? '*' : ''}`, { className: `baby-care__weekday--${variant}` });
+          text.setAttribute('aria-hidden', 'true'); labelNode.append(text);
+        }
+        labels.append(labelNode);
+      }
+      const axis = el('div', null, { className: 'baby-care__chart-scale' });
+      const maxIndex = values.indexOf(maximum);
+      const maxLabel = el('span');
+      if (view === 'sleep') {
+        const rounded = Number(maximum.toPrecision(3));
+        const formatted = new Intl.NumberFormat(getLocale(), { maximumSignificantDigits: 3 }).format(maximum);
+        maxLabel.append(el('span', `${rounded === maximum ? '' : '≈ '}${formatted}`, { className: 'baby-care__axis-number' }), document.createTextNode(` ${unit}`));
+      } else maxLabel.textContent = maximum > 0 && valueText ? valueText(result.days[maxIndex], maxIndex) : `${formatNumber(maximum)} ${unit}`;
+      axis.append(maxLabel);
+      if (maximum > 0) {
+        const middle = maximum / 2, formatted = new Intl.NumberFormat(getLocale(), { maximumSignificantDigits: 3 }).format(middle);
+        axis.append(el('span', `${Number(middle.toPrecision(3)) === middle ? '' : '≈ '}${formatted} ${unit}`));
+      }
+      axis.append(el('span', `0 ${unit}`));
+      const graph = el('div', null, { className: 'baby-care__line-graph', tabIndex: 0 }); graph.setAttribute('role', 'region'); graph.setAttribute('aria-label', title); graph.append(chart, labels, targets);
+      const plot = el('div', null, { className: `baby-care__chart-plot baby-care__chart-plot--${kinds[0]}` }); plot.append(axis, graph);
+      region.append(plot, readout);
       const list = el('ul');
-      const format = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium' });
-      for (const day of result.days) list.append(el('li', `${format.format(new Date(day.from))}: ${describe(day)}`));
-      region.append(list); output.append(region);
+      for (const [index, day] of result.days.entries()) {
+        const future = localDay(new Date(day.from)) > today;
+        list.append(el('li', `${dateFormat.format(new Date(day.from))}: ${future ? label('futureDay') : count(day) ? describe(day, index) : label('notRecorded')}`));
+      }
+      const disclosure = el('details'); disclosure.append(el('summary', label('exactValues')), list);
+      const recordedDays = result.days.filter(day => localDay(new Date(day.from)) <= today && count(day) > 0).length;
+      region.append(el('p', recordedDays && summaryText ? summaryText : label('notRecorded')));
+      if (result.days.some(day => localDay(new Date(day.from)) > today)) region.append(el('p', `* ${label('futureDay')}`));
+      region.append(disclosure); output.append(region);
     };
-    output.append(el('p', label('recordedOnly')));
-    if (statisticsMode === 'week') {
-      const format = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium' });
-      output.append(el('p', `${format.format(new Date(result.days[0].from))} – ${format.format(new Date(Date.parse(result.days.at(-1).to) - 1))}`));
-    }
     if (view === 'nutrition') {
       const summary = el('div', null, { className: 'baby-care__statistics-summary' });
       const cards = el('div', null, { className: 'baby-care__metrics' });
-      cards.append(metric(label('bottleVolume'), `${formatNumber(totals('bottle', 'ml'))} ml`, 'milk', 'nutrition'), metric(label('knownBreastfeeding'), minutes(totals('breastfeeding', 'completedMs')), 'heart', 'nutrition'));
-      summary.append(cards, el('p', `${label('ongoingDuration')}: ${minutes(totals('breastfeeding', 'ongoingMs'))} · ${label('durationUnknownLabel')}: ${formatNumber(totals('breastfeeding', 'unknownDuration'))}`));
-      summary.append(el('p', `${label('breastfeeding')}: ${formatNumber(totals('breastfeeding', 'count'))} · ${label('bottle')}: ${formatNumber(totals('bottle', 'count'))}`));
-      const sides = el('div', null, { className: 'baby-care__side-counts' });
-      for (const side of ['left', 'right', 'both', 'unknown']) sides.append(el('span', `${label(side)}: ${formatNumber(result.days.reduce((sum, day) => sum + day.breastfeeding.sides[side], 0))}`));
-      summary.append(sides); output.append(summary);
-      if (statisticsMode === 'week') weeklyChart(label('weeklyBottle'), result.days.map(day => [day.bottle.ml]), ['nutrition'], day => `${formatNumber(day.bottle.ml)} ml`);
+      const bottleCount = totals('bottle', 'count'), breastCount = totals('breastfeeding', 'count'), foodCount = totals('complementaryFood', 'count');
+      const knownBreast = breastCount > totals('breastfeeding', 'unknownDuration');
+      const knownFood = foodCount > totals('complementaryFood', 'unknownAmount');
+      cards.append(metric(label('bottleVolume'), bottleCount ? bottleAmount(exactQuantity('bottleMl', totals('bottle', 'ml'))) : label('notRecorded'), 'milk', 'nutrition', true), metric(label('knownBreastfeeding'), knownBreast ? minutes(totals('breastfeeding', 'completedMs')) : breastCount ? label('durationUnknownLabel') : label('notRecorded'), 'heart', 'nutrition', true), metric(label('foodKnownTotal'), knownFood ? foodAmount(exactQuantity('foodGrams', totals('complementaryFood', 'grams'))) : foodCount ? label('foodAmountUnknown') : label('notRecorded'), 'utensils', 'nutrition', true), metric(label('foodMealCount'), foodCount ? formatNumber(foodCount) : label('notRecorded'), 'utensils', 'nutrition'));
+      const unknownDuration = totals('breastfeeding', 'unknownDuration'), ongoing = totals('breastfeeding', 'ongoingMs'), unknownAmount = totals('complementaryFood', 'unknownAmount');
+      if (ongoing) cards.children[1].append(el('p', `${label('ongoingDuration')}: ${minutes(ongoing)}`));
+      if (unknownDuration) cards.children[1].append(el('p', `${label('durationUnknownLabel')}: ${formatNumber(unknownDuration)}`));
+      if (unknownAmount) cards.children[2].append(el('p', `${label('foodUnknownCount')}: ${formatNumber(unknownAmount)}`));
+      summary.append(cards);
+      const sideTotal = totals('breastfeeding', 'count');
+      if (sideTotal) {
+        const sides = el('section', null, { className: 'baby-care__side-counts' }); sides.append(el('h3', label('side')));
+        const counts = ['left', 'right', 'both', 'unknown'].map(side => result.days.reduce((sum, day) => sum + day.breastfeeding.sides[side], 0));
+        let angle = 0; const segments = counts.map((count, index) => { const start = angle; angle += 100 * count / sideTotal; return `var(--bc-side-${index}) ${start}% ${angle}%`; });
+        const ring = el('div', null, { className: 'baby-care__side-ring' }); ring.setAttribute('style', `background:conic-gradient(${segments.join(',')})`); ring.setAttribute('role', 'img'); ring.setAttribute('aria-label', `${label('total')}: ${formatNumber(sideTotal)}`); ring.append(el('strong', formatNumber(sideTotal), { className: 'baby-care__side-total' })); sides.append(ring);
+        const legend = el('ul');
+        for (const [index, side] of ['left', 'right', 'both', 'unknown'].entries()) {
+          const percent = new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(counts[index] / sideTotal);
+          const item = el('li', `${label(side)}: ${formatNumber(counts[index])} · ${percent}`); item.className = `baby-care__side-legend--${index}`; legend.append(item);
+        }
+        sides.append(legend); summary.append(sides);
+      }
+      output.append(summary);
+      if (result.days.length > 1) {
+        weeklyChart(label('weeklyBottle'), result.days.map(day => [day.bottle.ml]), ['nutrition'], (day, index) => bottleAmount(result.exactAmounts?.days?.[index]?.bottleMl ?? day.bottle.ml), 'ml', day => day.bottle.count, (day, index) => bottleAmount(result.exactAmounts?.days?.[index]?.bottleMl ?? day.bottle.ml), `${label('bottleVolume')}: ${bottleAmount(exactQuantity('bottleMl', totals('bottle', 'ml')))}`);
+        weeklyChart(label('weeklyFood'), result.days.map(day => [day.complementaryFood.grams]), ['nutrition'], (day, index) => `${foodAmount(result.exactAmounts?.days?.[index]?.foodGrams ?? day.complementaryFood.grams)} · ${label('foodUnknownCount')}: ${formatNumber(day.complementaryFood.unknownAmount)}`, 'g', day => day.complementaryFood.count, (day, index) => day.complementaryFood.count > day.complementaryFood.unknownAmount ? foodAmount(result.exactAmounts?.days?.[index]?.foodGrams ?? day.complementaryFood.grams) : label('foodAmountUnknown'), `${label('foodKnownTotal')}: ${knownFood ? foodAmount(exactQuantity('foodGrams', totals('complementaryFood', 'grams'))) : label('foodAmountUnknown')}${unknownAmount ? ` · ${label('foodUnknownCount')}: ${formatNumber(unknownAmount)}` : ''}`);
+      }
     } else if (view === 'diapers') {
       const summary = el('div', null, { className: 'baby-care__statistics-summary' });
       const cards = el('div', null, { className: 'baby-care__metrics' });
-      cards.append(metric(label('total'), formatNumber(totals('diapers', 'total')), 'baby', 'diapers'));
-      for (const kind of ['wet', 'stool', 'both']) cards.append(metric(label(kind), formatNumber(totals('diapers', kind)), 'baby', 'diapers'));
+      cards.append(metric(label('total'), totals('diapers', 'total') ? formatNumber(totals('diapers', 'total')) : label('notRecorded'), 'baby', 'diapers'));
+      if (totals('diapers', 'total')) for (const kind of ['wet', 'stool', 'both']) cards.append(metric(label(kind), formatNumber(totals('diapers', kind)), 'baby', 'diapers'));
       summary.append(cards); output.append(summary);
-      if (statisticsMode === 'week') weeklyChart(label('weeklyDiapers'), result.days.map(day => ['wet', 'stool', 'both'].map(kind => day.diapers[kind])), ['wet', 'stool', 'both'], day => `${label('total')}: ${formatNumber(day.diapers.total)} · ${['wet', 'stool', 'both'].map(kind => `${label(kind)}: ${formatNumber(day.diapers[kind])}`).join(' · ')}`);
+      if (result.days.length > 1) weeklyChart(label('weeklyDiapers'), result.days.map(day => ['wet', 'stool', 'both'].map(kind => day.diapers[kind])), ['wet', 'stool', 'both'], day => `${label('total')}: ${formatNumber(day.diapers.total)} · ${['wet', 'stool', 'both'].map(kind => `${label(kind)}: ${formatNumber(day.diapers[kind])}`).join(' · ')}`, label('total'), day => day.diapers.total, undefined, `${label('total')}: ${formatNumber(totals('diapers', 'total'))}`);
     } else {
-      if (statisticsMode === 'week') weeklyChart(label('weeklySleep'), result.days.map(day => [day.sleep.completedMs]), ['sleep'], day => minutes(day.sleep.completedMs));
-      for (const day of result.days) {
+      const cards = el('div', null, { className: 'baby-care__metrics' });
+      const hasSleep = result.days.some(day => day.sleep.completedCount || day.sleep.completedMs || day.sleep.timeline.segments.some(segment => segment.kind === 'sleep'));
+      cards.append(metric(label('completedSleep'), hasSleep ? minutes(totals('sleep', 'completedMs')) : label('notRecorded'), 'moon', 'sleep'));
+      if (totals('sleep', 'ongoingMs')) cards.append(metric(label('ongoingDuration'), minutes(totals('sleep', 'ongoingMs')), 'moon', 'sleep'));
+      output.append(cards);
+      if (result.days.length > 1) weeklyChart(label('weeklySleep'), result.days.map(day => [day.sleep.completedMs / 3600000]), ['sleep'], day => minutes(day.sleep.completedMs), label('hoursUnit'), day => day.sleep.completedCount || day.sleep.completedMs || day.sleep.timeline.segments.some(segment => segment.kind === 'sleep'), undefined, `${label('completedSleep')}: ${minutes(totals('sleep', 'completedMs'))}`);
+      for (const day of compact ? [] : result.days) {
         const group = el('section', null, { className: 'baby-care__statistics-day' });
         const dateText = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium' }).format(new Date(day.from));
-        group.append(el('h3', dateText), el('p', `${label('completedSleep')}: ${minutes(day.sleep.completedMs)} · ${label('ongoingDuration')}: ${minutes(day.sleep.ongoingMs)}`));
+        group.append(el('h3', dateText));
+        if (localDay(new Date(day.from)) > localDay(new Date())) { group.append(el('p', label('futureDay'))); output.append(group); continue; }
+        const hasCompletedSleep = day.sleep.completedCount || day.sleep.completedMs || day.sleep.timeline.segments.some(segment => segment.kind === 'sleep');
+        if (result.days.length > 1 || !(hasCompletedSleep || day.sleep.ongoingMs)) group.append(el('p', hasCompletedSleep || day.sleep.ongoingMs ? `${label('completedSleep')}: ${hasCompletedSleep ? minutes(day.sleep.completedMs) : label('notRecorded')}${day.sleep.ongoingMs ? ` · ${label('ongoingDuration')}: ${minutes(day.sleep.ongoingMs)}` : ''}` : label('notRecorded')));
         if (!day.sleep.timeline.complete) group.append(el('p', label('timelinePartial')));
         else {
           const timeline = el('div', null, { className: 'baby-care__timeline' }); timeline.setAttribute('aria-hidden', 'true');
@@ -313,7 +507,8 @@ export async function render(container, { signal } = {}) {
           }
           const legend = el('div', null, { className: 'baby-care__legend' });
           for (const [kind, text] of [['sleep', 'recordedSleep'], ['ongoing', 'ongoingSleep'], ['wake', 'derivedWake'], ['unknown', 'unknownPeriod']]) { const item = el('span'); const swatch = el('span', null, { className: `baby-care__legend-swatch baby-care__legend-swatch--${kind}` }); swatch.setAttribute('aria-hidden', 'true'); item.append(swatch, document.createTextNode(label(text))); legend.append(item); }
-          group.append(timeline, axis, legend, el('p', label('timelineUnknown')), list);
+          const disclosure = el('details'); disclosure.append(el('summary', label('exactValues')), list);
+          group.append(timeline, axis, legend, el('p', label('timelineUnknown')), disclosure);
         }
         output.append(group);
       }
@@ -321,24 +516,33 @@ export async function render(container, { signal } = {}) {
     window.lucide?.createIcons?.({ el: output });
   }
   async function loadStatistics() {
-    const id = ++statisticsRequest, view = selectedView;
+    const id = ++statisticsRequest, selected = selectedView, compact = ['nutrition', 'sleep', 'diapers'].includes(selected), view = selected === 'statistics' ? selectedStatistics : selected;
     if (!child || view === 'history' || signal?.aborted) return;
-    const output = view === 'overview' ? overviewStatistics : statisticsNodes[view].output;
-    output.replaceChildren(el('p', label('loading')));
-    for (const node of Object.values(statisticsNodes)) {
-      node.dayButton.setAttribute('aria-pressed', String(statisticsMode === 'day'));
-      node.weekButton.setAttribute('aria-pressed', String(statisticsMode === 'week'));
-      node.dateInput.value = statisticsDate;
-    }
+    const output = view === 'overview' ? overviewStatistics : compact ? compactNodes[view] : statisticsNodes[view].output;
+    if (!output.hasChildNodes()) output.replaceChildren(el('p', label('loading')));
+    const today = localDay(new Date());
+    dateInput.max = today; dateInput.value = statisticsDate;
+    dayButton.setAttribute('aria-pressed', String(statisticsMode === 'day'));
+    weekButton.setAttribute('aria-pressed', String(statisticsMode === 'week'));
+    const period = statisticsBoundaries(), currentPeriod = periodBoundaries(today, statisticsMode);
+    nextPeriod.disabled = period[0] >= currentPeriod[0];
+    const formatter = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium' });
+    periodLabel.textContent = statisticsMode === 'week' ? `${formatter.format(new Date(period[0]))} – ${formatter.format(new Date(Date.parse(period.at(-1)) - 1))}` : formatter.format(new Date(period[0]));
     try {
-      const boundariesForRequest = statisticsBoundaries();
+      const boundariesForRequest = compact || view === 'overview' ? boundaries(localDay(new Date())) : statisticsBoundaries();
+      const selection = JSON.stringify([view, compact, boundariesForRequest]);
+      if (output.dataset.selectionKey !== selection) {
+        output.dataset.selectionKey = selection; output.dataset.statisticsKey = '';
+        output.replaceChildren(el('p', label('loading')));
+      }
       const query = new URLSearchParams(); for (const boundary of boundariesForRequest) query.append('boundary', boundary);
       const result = await request('/statistics?' + query);
-      if (id !== statisticsRequest || selectedView !== view || signal?.aborted) return;
+      if (id !== statisticsRequest || selectedView !== selected || (selected === 'statistics' && selectedStatistics !== view) || signal?.aborted) return;
       if (!Array.isArray(result.days) || result.days.length !== boundariesForRequest.length - 1) throw Error('unavailable');
-      renderStatistics(view, result);
+      const key = JSON.stringify([view, compact, localDay(new Date()), view === 'overview' ? latestEvents.find(event => event.type === 'sleep') : null, { ...result, asOf: view === 'overview' && result.latestMealAt ? Math.floor(Date.parse(result.asOf) / 60000) : 0 }]);
+      if (output.dataset.statisticsKey !== key) { renderStatistics(view, result, compact); output.dataset.statisticsKey = key; }
     } catch (error) {
-      if (id === statisticsRequest && selectedView === view && !signal?.aborted) output.replaceChildren(el('p', message(error.message)));
+      if (id === statisticsRequest && selectedView === selected && (selected !== 'statistics' || selectedStatistics === view) && !signal?.aborted) { output.dataset.statisticsKey = ''; output.replaceChildren(el('p', message(error.message))); }
     }
   }
   onTabChanged = () => { loadStatistics(); };
@@ -346,35 +550,54 @@ export async function render(container, { signal } = {}) {
   const dateLabel = el('label', label('day')); dateLabel.append(date);
   const filter = select(['all', ...types]); const filterLabel = el('label', label('filter')); filterLabel.append(filter);
   const historyArea = section(panels.history, 'history');
-  historyArea.append(el('p', `${label('timeZone')}: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`), dateLabel, filterLabel);
+  historyArea.append(dateLabel, filterLabel);
   const history = el('div'), more = el('button', label('more'), { type: 'button', hidden: true }); historyArea.append(history, more);
   function action(kind, kindValue = null) {
-    const icon = { breastfeeding: 'heart', bottle: 'milk', sleep: 'moon', diaper: 'baby', note: 'file-text' }[kind];
+    const icon = { breastfeeding: 'heart', bottle: 'milk', complementary_food: 'utensils', sleep: 'moon', diaper: 'baby', note: 'file-text' }[kind];
     const text = kindValue ? `${label(kind)}: ${label(kindValue)}` : label(kind);
     const button = el('button', null, { type: 'button' });
     const glyph = el('i', null, { className: 'baby-care__icon' }); glyph.setAttribute('data-lucide', icon); glyph.setAttribute('aria-hidden', 'true'); button.append(glyph, document.createTextNode(text));
-    button.dataset.writeAction = ''; button.disabled = writing || !child || access !== 'write'; button.addEventListener('click', () => openCapture(kind, null, kindValue), { signal }); return button;
+    button.dataset.writeAction = ''; button.disabled = writing || !child || access !== 'write' || authorizationBlocked; button.addEventListener('click', () => openCapture(kind, null, kindValue), { signal }); return button;
   }
+  let quickKey = '';
   function renderActions() {
+    const key = `${!!child}:${access}:${authorizationBlocked}`; if (quickKey === key) return; quickKey = key;
     quick.replaceChildren(...types.map(kind => action(kind)));
-    categoryNodes.nutrition.actions.replaceChildren(action('breastfeeding'), action('bottle'));
-    categoryNodes.sleep.actions.replaceChildren(action('sleep'));
-    categoryNodes.diapers.actions.replaceChildren(...['wet', 'stool', 'both'].map(kind => action('diaper', kind)));
     window.lucide?.createIcons?.({ el: body });
   }
   function updateElapsed() {
     for (const node of body.querySelectorAll('[data-started-at]')) {
       const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(node.dataset.startedAt)) / 60000));
-      node.textContent = `${label('elapsed')}: ${formatNumber(minutes)} ${label('minutes')}`;
+      const text = `${label('elapsed')}: ${durationText(minutes * 60000)}`;
+      if (node.textContent !== text) node.textContent = text;
     }
+  }
+  function replaceRecords(target, nodes) {
+    const focusedCard = document.activeElement?.closest?.('[data-event-id]');
+    const focused = focusedCard && target.contains?.(focusedCard) ? document.activeElement : null;
+    const replacement = focused && nodes.find(node => node.dataset?.eventId === focusedCard.dataset.eventId);
+    const action = focused?.getAttribute('aria-label') || focused?.textContent;
+    if (focused && !replacement) { remoteNotice = true; status.textContent = label('eventUnavailable'); nav.focus?.(); }
+    target.replaceChildren(...nodes);
+    window.lucide?.createIcons?.({ el: target });
+    if (replacement && action) [...replacement.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') || button.textContent) === action)?.focus();
+    return true;
+  }
+  const renderedLists = new WeakMap();
+  function renderEvents(target, events, emptyKey, active = false) {
+    const key = JSON.stringify([access, writing, emptyKey, events]);
+    if (renderedLists.get(target) === key) return;
+    if (replaceRecords(target, events.length ? events.map(event => card(event, active)) : emptyKey ? [el('p', label(emptyKey))] : [])) renderedLists.set(target, key);
   }
   function renderHistory() {
     const visible = dayEvents.filter(event => filter.value === 'all' || event.type === filter.value);
-    history.replaceChildren(...(visible.length ? visible.map(event => card(event)) : [el('p', label(next && filter.value !== 'all' ? 'noMatchesLoaded' : 'empty'))]));
+    renderEvents(history, visible, next && filter.value !== 'all' ? 'noMatchesLoaded' : 'empty');
     more.hidden = !next;
   }
+  let wakesKey = '';
   function renderWakes(events, neighbors, from, to, partial) {
-    wakes.replaceChildren();
+    const key = JSON.stringify([events.filter(event => event.type === 'sleep'), neighbors, from, to, partial]);
+    if (wakesKey === key) return; wakesKey = key; wakes.replaceChildren();
     if (partial) { wakes.append(el('p', label('partialToday'))); return; }
     const sleeps = [...new Map([...neighbors, ...events].filter(e => e.type === 'sleep').map(e => [e.id, e])).values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     let found = false;
@@ -383,7 +606,7 @@ export async function render(container, { signal } = {}) {
       const start = Math.max(Date.parse(previous.endedAt), Date.parse(from)), end = Math.min(Date.parse(sleeps[i].startedAt), Date.parse(to));
       if (end <= start) continue;
       const format = new Intl.DateTimeFormat(getLocale(), { timeStyle: 'short' });
-      wakes.append(el('p', `${format.format(new Date(start))} – ${format.format(new Date(end))} · ${formatNumber(Math.floor((end - start) / 60000))} ${label('minutes')}`)); found = true;
+      wakes.append(el('p', `${format.format(new Date(start))} – ${format.format(new Date(end))} · ${durationText(end - start)}`)); found = true;
     }
     if (!found) wakes.append(el('p', label('unknownWakes')));
   }
@@ -405,49 +628,64 @@ export async function render(container, { signal } = {}) {
     dayEvents = orderedEvents(events);
     next = cursor; historyPages = pages; renderHistory();
   }
+  function renderRecent() {
+    renderEvents(recent, todayEvents.slice(0, todayVisible), 'empty');
+    recentMore.hidden = todayVisible >= todayEvents.length && !todayCursor;
+  }
   async function loadToday() {
-    const [from, to] = boundaries(localDay(new Date())); let cursor = null, neighbors = [], events = [];
-    for (let page = 0; page < 10; page++) {
+    const day = localDay(new Date());
+    if (todayKey !== day) { todayKey = day; todayPages = 10; todayVisible = 10; todayEvents = []; todayCursor = null; }
+    const requestId = ++todayRequest, previousVisible = new Set(todayEvents.slice(0, todayVisible).map(event => event.id));
+    const [from, to] = boundaries(day); let cursor = null, neighbors = [], events = [];
+    for (let page = 0; page < todayPages; page++) {
       const query = new URLSearchParams({ from, to });
       if (cursor) { query.set('cursorAt', cursor.startedAt); query.set('cursorId', cursor.id); }
-      const result = await request('/events?' + query); events.push(...result.events); cursor = result.next; neighbors = result.sleepNeighbors;
+      const result = await request('/events?' + query); if (requestId !== todayRequest) return;
+      events.push(...result.events); cursor = result.next; neighbors = result.sleepNeighbors;
       if (!cursor) break;
     }
-    events = orderedEvents(events); todayPartial = !!cursor;
+    events = orderedEvents(events); todayPartial = !!cursor; todayCursor = cursor; todayEvents = events;
+    for (let index = 0; index < events.length; index++) if (previousVisible.has(events[index].id)) todayVisible = Math.max(todayVisible, index + 1);
     const todayIds = new Set(events.map(event => event.id));
     for (const { kinds, history: target, historyStatus, last, lastSection } of Object.values(categoryNodes)) {
       const subset = events.filter(event => kinds.includes(event.type));
       historyStatus.textContent = todayPartial ? label('partialToday') : '';
-      target.replaceChildren(...(subset.length ? subset.map(event => card(event)) : [el('p', label('noCategoryEntries'))]));
+      renderEvents(target, subset, 'noCategoryEntries');
       const earlier = latestEvents.filter(event => kinds.includes(event.type) && !todayIds.has(event.id));
       lastSection.hidden = !earlier.length;
-      last.replaceChildren(...earlier.map(event => card(event, false, false)));
+      renderEvents(last, earlier, null);
     }
-    recent.replaceChildren(...(events.length ? events.slice(0, 5).map(event => card(event, false, false)) : [el('p', label('empty'))]));
-    renderWakes(events, neighbors, from, to, todayPartial);
+    renderRecent(); renderWakes(events, neighbors, from, to, todayPartial);
   }
+  recentMore.addEventListener('click', async () => {
+    if (recentMore.disabled) return;
+    recentMore.disabled = true; const previousVisible = todayVisible, previousPages = todayPages;
+    try { todayVisible += 10; if (todayVisible > todayEvents.length && todayCursor) { todayPages++; await loadToday(); } else renderRecent(); }
+    catch (error) { todayVisible = previousVisible; todayPages = previousPages; renderRecent(); status.textContent = message(error.message); }
+    finally { recentMore.disabled = false; }
+  }, { signal });
   async function refresh() {
     if (signal?.aborted) return;
     if (loading) { refreshPending = true; return; }
     loading = true;
     try {
       const sessionChanged = await refreshToken(); const result = await request('/child'); child = result.child;
-      noChild.hidden = !!child; settingsLink.hidden = !admin || access !== 'write'; nav.hidden = !child; capture.hidden = !child || access !== 'write' || !captureOpen;
-      if (!child) { statisticsRequest++; for (const panel of Object.values(panels)) panel.hidden = true; status.textContent = label(sessionChanged ? 'sessionChanged' : 'ready'); retry.hidden = true; return; }
+      noChild.hidden = !!child; nav.hidden = !child;
+      if (!child && captureOpen) reset();
+      if (captureOpen) { save.disabled = access !== 'write' || authorizationBlocked || writing; if (access !== 'write') formStatus.textContent = label('denied'); }
+      if (!child) { renderActions(); statisticsRequest++; for (const panel of Object.values(panels)) panel.hidden = true; status.textContent = sessionChanged ? label('sessionChanged') : ''; retry.hidden = true; return; }
       // Restore the selected panel after an unavailable or no-child state.
       for (const key of views) panels[key].hidden = tabs[key].getAttribute('aria-selected') !== 'true';
+      const readRevision = dataRevision;
       const [active, recentEvents] = await Promise.all([request('/events/active'), request('/events/latest')]);
-      current.replaceChildren(...(active.events.length ? active.events.map(e => card(e, true)) : [el('p', label('nothingActive'))]));
+      if (readRevision !== dataRevision) { refreshPending = true; return; }
+      currentSection.hidden = !active.events.length; renderEvents(current, active.events, null, true);
       const sleeps = active.events.filter(e => e.type === 'sleep');
-      categoryNodes.sleep.active.replaceChildren(...(sleeps.length ? sleeps.map(e => card(e, true)) : [el('p', label('nothingActive'))]));
-      latest.replaceChildren(...['breastfeeding', 'bottle', 'sleep', 'diaper'].map(kind => {
-        const item = recentEvents.events.find(e => e.type === kind); const tile = el('article', null, { className: `baby-care__tile baby-care__${kind}` });
-        tile.append(el('h3', label(kind)), el('p', item ? describe(item, true) : label('notRecorded'))); return tile;
-      }));
+      renderEvents(categoryNodes.sleep.active, sleeps, 'nothingActive', true);
       latestEvents = recentEvents.events;
-      renderActions(); await Promise.all([loadHistory(), loadToday(), loadStatistics()]); updateElapsed(); status.textContent = label(sessionChanged ? 'sessionChanged' : 'ready'); retry.hidden = true;
+      renderActions(); await Promise.all([loadHistory(), loadToday(), loadStatistics()]); updateElapsed(); status.textContent = sessionChanged ? label('sessionChanged') : remoteNotice ? label('eventUnavailable') : ''; remoteNotice = false; retry.hidden = true;
     } catch (error) {
-      if (!signal?.aborted) { statisticsRequest++; status.textContent = message(error.message); retry.hidden = false; nav.hidden = true; capture.hidden = true; noChild.hidden = true; settingsLink.hidden = true; for (const panel of Object.values(panels)) panel.hidden = true; }
+      if (!signal?.aborted) { if (authorizationBlocked) renderActions(); statisticsRequest++; status.textContent = message(error.message); retry.hidden = false; nav.hidden = true; noChild.hidden = true; if (captureOpen) { save.disabled = error.message === 'denied' || writing; formStatus.textContent = message(error.message); } for (const panel of Object.values(panels)) panel.hidden = true; }
     } finally {
       loading = false;
       if (refreshPending && !signal?.aborted) { refreshPending = false; queueMicrotask(refresh); }
@@ -455,17 +693,26 @@ export async function render(container, { signal } = {}) {
   }
   retry.addEventListener('click', refresh, { signal });
   breastfeedingMode.addEventListener('change', showFields, { signal });
-  cancel.addEventListener('click', () => { if (!writing) reset(); }, { signal });
+  ended.addEventListener('input', showFields, { signal });
+  form.addEventListener('input', syncUnloadGuard, { signal });
+  form.addEventListener('change', syncUnloadGuard, { signal });
+  cancel.addEventListener('click', requestClose, { signal });
+  closeDialog.addEventListener('click', requestClose, { signal });
+  capture.addEventListener('cancel', event => { event.preventDefault(); requestClose(); }, { signal });
   form.addEventListener('submit', async event => {
-    event.preventDefault(); if (!child || writing) return; setWriting(true); formStatus.textContent = '';
+    event.preventDefault(); if (!child || writing || access !== 'write' || authorizationBlocked) return; setWriting(true); formStatus.textContent = '';
     try {
       if (draftChildId !== child.id) throw Error('conflict');
-      const details = type.value === 'breastfeeding' ? { side: side.value, ...(breastfeedingMode.value === 'unknownDuration' ? { durationUnknown: true } : {}) } : type.value === 'bottle' ? { ml: Number(ml.value), ...(milk.value !== 'unknown' ? { milkType: milk.value } : {}) } : type.value === 'diaper' ? { kind: diaper.value } : {};
+      const validQuantity = (input, key) => input.value === '' || Number.isInteger(Number(input.value)) || (editing?.details?.[key] === Number(input.value));
+      if ((type.value === 'bottle' && !validQuantity(ml, 'ml')) || (type.value === 'complementary_food' && !validQuantity(grams, 'grams'))) throw Error('invalid_input');
+      const details = type.value === 'breastfeeding' ? { side: side.value, ...(breastfeedingMode.value === 'unknownDuration' ? { durationUnknown: true } : {}) } : type.value === 'bottle' ? { ml: Number(ml.value), ...(milk.value !== 'unknown' ? { milkType: milk.value } : {}) } : type.value === 'complementary_food' ? { food: food.value, ...(grams.value === '' ? {} : { grams: Number(grams.value) }) } : type.value === 'diaper' ? { kind: diaper.value } : {};
       const startTime = editing && sameLocal(started.value, editing.startedAt) ? editing.startedAt : !editing && sameLocal(started.value, openedAt) ? openedAt.toISOString() : fromLocal(started.value);
       const endTime = !endField.hidden && ended.value ? editing?.endedAt && sameLocal(ended.value, editing.endedAt) ? editing.endedAt : fromLocal(ended.value) : null;
+      if (Date.parse(startTime) > Date.now() || (endTime && Date.parse(endTime) > Date.now())) throw Error('future_time');
+      if (endTime && Date.parse(endTime) < Date.parse(startTime)) throw Error('end_before_start');
       const data = { id: editing?.id || draftId, childId: child.id, type: type.value, startedAt: startTime, endedAt: endTime, details, notes: notes.value };
       if (editing) await write('/events/' + editing.id, 'PATCH', { revision: editing.revision, event: data }); else await write('/events', 'POST', data);
-      reset(); status.textContent = label('saved'); await refresh();
+      reset(); status.textContent = ''; await refresh();
     } catch (error) {
       if (!signal?.aborted) {
         if (error.message === 'session_changed') status.textContent = message(error.message);
@@ -477,13 +724,6 @@ export async function render(container, { signal } = {}) {
   filter.addEventListener('change', renderHistory, { signal });
   more.addEventListener('click', async () => { more.disabled = true; try { await loadHistory(true); } catch (error) { status.textContent = message(error.message); } finally { more.disabled = false; } }, { signal });
   const poll = setInterval(refresh, 30000), clock = setInterval(updateElapsed, 1000);
-  window.addEventListener('beforeunload', event => { if (captureOpen) { event.preventDefault(); event.returnValue = ''; } }, { signal });
-  document.addEventListener('click', event => {
-    if (!captureOpen || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const link = event.target.closest?.('a[href]');
-    if (!link || link.target === '_blank' || new URL(link.href, window.location.href).pathname === window.location.pathname) return;
-    if (!window.confirm(label('confirmLeaveDraft'))) { event.preventDefault(); event.stopImmediatePropagation(); }
-  }, { capture: true, signal });
-  signal?.addEventListener('abort', () => { clearInterval(poll); clearInterval(clock); }, { once: true });
+  signal?.addEventListener('abort', () => { if (unloadArmed) window.removeEventListener('beforeunload', warnUnload); unloadArmed = false; clearInterval(poll); clearInterval(clock); }, { once: true });
   await refresh();
 }
