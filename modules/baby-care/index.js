@@ -15,6 +15,9 @@ function el(tag, text, props = {}) {
 export async function render(container, { signal } = {}) {
   const toolbar = el('div', null, { className: 'page-toolbar page-toolbar--narrow' });
   toolbar.append(el('h1', label('title'), { className: 'page-toolbar__title' }));
+  const childSelector = el('select', null, { className: 'form-input baby-care__profile-select' });
+  childSelector.setAttribute('aria-label', label('selectChild')); childSelector.hidden = true;
+  toolbar.append(childSelector);
   const body = el('div', null, { className: 'app-page__body baby-care' });
   const status = el('p', label('loading'), { className: 'baby-care__status' }); status.setAttribute('role', 'status');
   const retry = el('button', label('retry'), { type: 'button', hidden: true });
@@ -51,7 +54,7 @@ export async function render(container, { signal } = {}) {
   const noChild = el('p', label('noChild'), { className: 'baby-care__notice', hidden: true });
   const contextBar = el('div', null, { className: 'baby-care__context' });
   contextBar.append(status, retry);
-  const quickRegion = el('section', null, { className: 'baby-care__section baby-care__capture-zone' });
+  const quickRegion = el('section', null, { className: 'baby-care__section baby-care__capture-zone', hidden: true });
   const quick = el('div', null, { className: 'baby-care__actions' });
   quickRegion.append(el('h2', label('quickCapture')), quick);
   const capture = el('dialog', null, { className: 'baby-care__capture', hidden: true });
@@ -105,8 +108,9 @@ export async function render(container, { signal } = {}) {
   const notesField = field('notesOptional', notes);
   const save = el('button', label('save'), { type: 'submit', className: 'btn btn--primary' });
   const cancel = el('button', label('cancel'), { type: 'button' }); formActions.append(cancel, save); form.append(fields, formStatus, formActions);
-  let child = null, access = 'read', admin = false, token = '', actorId = null, editing = null, draftId = crypto.randomUUID(), draftChildId = null, openedAt = null;
-  let captureOpen = false, writing = false, authorizationBlocked = false, initialDraft = '', dialogInvoker = null, remoteNotice = false, dayEvents = [], next = null, historyPages = 1, todayPartial = false, todayEvents = [], todayCursor = null, todayPages = 10, todayVisible = 10, todayKey = '', todayRequest = 0, loading = false, refreshPending = false, historyRequest = 0, dataRevision = 0;
+  let child = null, children = [], access = 'read', admin = false, token = '', actorId = null, editing = null, draftId = crypto.randomUUID(), draftChildId = null, openedAt = null;
+  const canWrite = () => !!child?.member && access === 'write' && !authorizationBlocked;
+  let switchingChild = false, captureOpen = false, writing = false, authorizationBlocked = false, initialDraft = '', dialogInvoker = null, remoteNotice = false, dayEvents = [], next = null, historyPages = 1, todayPartial = false, todayEvents = [], todayCursor = null, todayPages = 10, todayVisible = 10, todayKey = '', todayRequest = 0, loading = false, refreshPending = false, historyRequest = 0, dataRevision = 0;
   const showFields = () => {
     modeField.hidden = type.value !== 'breastfeeding';
     endField.hidden = type.value !== 'sleep' && !(type.value === 'breastfeeding' && breastfeedingMode.value === 'knownEnd');
@@ -130,13 +134,13 @@ export async function render(container, { signal } = {}) {
   }
   const reset = () => { form.reset(); editing = null; draftId = crypto.randomUUID(); captureOpen = false; syncUnloadGuard(); if (capture.open) capture.close(); capture.hidden = true; formStatus.textContent = ''; const previous = dialogInvoker; dialogInvoker = null; if (previous?.isConnected) previous.focus(); else tabs[selectedView]?.focus(); };
   const requestClose = () => { if (writing || (dirty() && !window.confirm(label('confirmDiscard')))) return false; reset(); return true; };
-  const message = error => label(({ conflict: 'conflict', overlap: 'overlap', active_timer: 'activeTimerConflict', stale_revision: 'staleRevision', invalid_time: 'invalidTime', future_time: 'futureTime', end_before_start: 'endBeforeStart', invalid_input: 'invalidInput', session_changed: 'sessionChanged', denied: 'denied' })[error] || 'unavailable');
+  const message = error => label(({ conflict: 'conflict', overlap: 'overlap', active_timer: 'activeTimerConflict', stale_revision: 'staleRevision', invalid_time: 'invalidTime', future_time: 'futureTime', end_before_start: 'endBeforeStart', invalid_input: 'invalidInput', session_changed: 'sessionChanged', denied: 'denied', inactive_child: 'inactiveChild', upstream_unavailable: 'memberUnavailable' })[error] || 'unavailable');
   function setWriting(value) {
-    writing = value; fields.disabled = value; save.disabled = value || !child || access !== 'write' || authorizationBlocked; cancel.disabled = value; closeDialog.disabled = value;
-    for (const node of body.querySelectorAll('[data-write-action]')) node.disabled = value || !child || access !== 'write' || authorizationBlocked;
+    writing = value; childSelector.disabled = value; fields.disabled = value; save.disabled = value || !canWrite(); cancel.disabled = value; closeDialog.disabled = value;
+    for (const node of body.querySelectorAll('[data-write-action]')) node.disabled = value || !canWrite();
   }
   function openCapture(kind, event = null, kindValue = null, invoker = document.activeElement) {
-    if (writing || !child || access !== 'write' || authorizationBlocked) return;
+    if (writing || !canWrite()) return;
     if (captureOpen && !requestClose()) return;
     dialogInvoker = invoker;
     form.reset(); editing = event; draftChildId = child.id; type.value = kind; captureOpen = true; capture.hidden = false;
@@ -150,10 +154,14 @@ export async function render(container, { signal } = {}) {
     ml.setAttribute('aria-describedby', ml.step === 'any' ? legacyNotice.id : '');
     grams.setAttribute('aria-describedby', grams.step === 'any' ? legacyNotice.id : '');
     breastfeedingMode.value = event?.details.durationUnknown ? 'unknownDuration' : event?.endedAt ? 'knownEnd' : 'liveTimer';
-    formHeading.textContent = event ? `${label('edit')}: ${label(kind)}` : label(kind);
+    formHeading.textContent = `${event ? `${label('edit')}: ${label(kind)}` : label(kind)} · ${child.member.displayName}`;
     formStatus.textContent = ''; showFields(); initialDraft = draftValue(); capture.showModal(); formHeading.focus({ preventScroll: true });
   }
   async function request(path, options = {}) {
+    if ((!options.method || options.method === 'GET') && /^\/(events|statistics)(?:[/?]|$)/.test(path)) {
+      if (!child) throw Error('unavailable');
+      path += `${path.includes('?') ? '&' : '?'}childId=${encodeURIComponent(child.id)}`;
+    }
     const response = await fetch(prefix + path, { credentials: 'same-origin', cache: 'no-store', signal, ...options });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw Error([401, 403].includes(response.status) ? 'denied' : result.error || 'unavailable');
@@ -205,7 +213,7 @@ export async function render(container, { signal } = {}) {
     if (active) {
       node.dataset.active = 'true';
       const elapsed = el('p', null, { className: 'baby-care__elapsed' }); elapsed.dataset.startedAt = event.startedAt; content.append(elapsed);
-      if (access === 'write') { const stop = el('button', label('stop'), { type: 'button', className: 'btn btn--primary' }); stop.addEventListener('click', async () => {
+      if (canWrite()) { const stop = el('button', label('stop'), { type: 'button', className: 'btn btn--primary' }); stop.addEventListener('click', async () => {
         if (writing) return;
         setWriting(true);
         try { const { id, childId, type, startedAt, details, notes } = event; await write('/events/' + id, 'PATCH', { revision: event.revision, event: { id, childId, type, startedAt, endedAt: new Date().toISOString(), details, notes } }); await refresh(); }
@@ -213,7 +221,7 @@ export async function render(container, { signal } = {}) {
         finally { setWriting(false); }
       }, { signal }); stop.dataset.writeAction = ''; stop.disabled = writing; actions.append(stop); }
     }
-    if (editable && access === 'write') {
+    if (editable && canWrite()) {
       const iconButton = (key, iconName, fallback, className = 'btn btn--secondary baby-care__icon-button') => {
         const button = el('button', null, { type: 'button', className, title: label(key) });
         button.setAttribute('aria-label', `${label(key)}: ${event.type === 'complementary_food' ? event.details.food : label(event.type)}`);
@@ -228,7 +236,7 @@ export async function render(container, { signal } = {}) {
         remove.addEventListener('click', async () => {
           if (writing || !window.confirm(label('confirmDelete'))) return;
           setWriting(true);
-          try { await write('/events/' + event.id, 'DELETE', { revision: event.revision }); if (editing?.id === event.id) reset(); await refresh(); }
+          try { await write('/events/' + event.id, 'DELETE', { childId: event.childId, revision: event.revision }); if (editing?.id === event.id) reset(); await refresh(); }
           catch (error) { status.textContent = message(error.message); }
           finally { setWriting(false); }
         }, { signal }); actions.append(remove);
@@ -557,11 +565,11 @@ export async function render(container, { signal } = {}) {
     const text = kindValue ? `${label(kind)}: ${label(kindValue)}` : label(kind);
     const button = el('button', null, { type: 'button' });
     const glyph = el('i', null, { className: 'baby-care__icon' }); glyph.setAttribute('data-lucide', icon); glyph.setAttribute('aria-hidden', 'true'); button.append(glyph, document.createTextNode(text));
-    button.dataset.writeAction = ''; button.disabled = writing || !child || access !== 'write' || authorizationBlocked; button.addEventListener('click', () => openCapture(kind, null, kindValue), { signal }); return button;
+    button.dataset.writeAction = ''; button.disabled = writing || !canWrite(); button.addEventListener('click', () => openCapture(kind, null, kindValue), { signal }); return button;
   }
   let quickKey = '';
   function renderActions() {
-    const key = `${!!child}:${access}:${authorizationBlocked}`; if (quickKey === key) return; quickKey = key;
+    const key = `${child?.id}:${canWrite()}`; if (quickKey === key) return; quickKey = key;
     quick.replaceChildren(...types.map(kind => action(kind)));
     window.lucide?.createIcons?.({ el: body });
   }
@@ -585,7 +593,7 @@ export async function render(container, { signal } = {}) {
   }
   const renderedLists = new WeakMap();
   function renderEvents(target, events, emptyKey, active = false) {
-    const key = JSON.stringify([access, writing, emptyKey, events]);
+    const key = JSON.stringify([access, canWrite(), writing, emptyKey, events]);
     if (renderedLists.get(target) === key) return;
     if (replaceRecords(target, events.length ? events.map(event => card(event, active)) : emptyKey ? [el('p', label(emptyKey))] : [])) renderedLists.set(target, key);
   }
@@ -664,18 +672,39 @@ export async function render(container, { signal } = {}) {
     catch (error) { todayVisible = previousVisible; todayPages = previousPages; renderRecent(); status.textContent = message(error.message); }
     finally { recentMore.disabled = false; }
   }, { signal });
+  function invalidateChildData() {
+    switchingChild = true; dataRevision++; historyRequest++; todayRequest++; statisticsRequest++;
+    dayEvents = []; next = null; historyPages = 1; todayEvents = []; todayCursor = null; todayKey = ''; latestEvents = [];
+    for (const panel of Object.values(panels)) panel.hidden = true;
+  }
   async function refresh() {
     if (signal?.aborted) return;
     if (loading) { refreshPending = true; return; }
     loading = true;
     try {
-      const sessionChanged = await refreshToken(); const result = await request('/child'); child = result.child;
-      noChild.hidden = !!child; nav.hidden = !child;
+      const readGeneration = dataRevision;
+      const sessionChanged = await refreshToken(); const result = await request('/children');
+      if (readGeneration !== dataRevision) { refreshPending = true; return; }
+      children = result.children;
+      if (!Array.isArray(children)) throw Error('unavailable');
+      const priorId = sessionChanged ? null : child?.id;
+      const previousChild = child;
+      child = children.find(item => item.id === priorId) ?? (captureOpen && priorId ? { ...previousChild, member: null } : null) ?? children.find(item => item.member) ?? children[0] ?? null;
+      if (captureOpen && priorId && !children.some(item => item.id === priorId)) children = [...children, child];
+      if (priorId && child?.id !== priorId) invalidateChildData();
+      const names = children.map(item => item.member?.displayName);
+      const options = children.map(item => ({ id: item.id, name: item.member ? `${item.member.displayName}${names.filter(name => name === item.member.displayName).length > 1 ? ` #${item.id}` : ''}` : `${item.historicalName ?? label('inactiveChild')} #${item.id} (${label('inactiveProfile')})` }));
+      const optionsKey = JSON.stringify(options);
+      if (childSelector.dataset.optionsKey !== optionsKey) { childSelector.replaceChildren(...options.map(item => el('option', item.name, { value: String(item.id) }))); childSelector.dataset.optionsKey = optionsKey; }
+      childSelector.hidden = children.length < 2; childSelector.value = child ? String(child.id) : '';
+      childSelector.title = options.find(item => item.id === child?.id)?.name ?? '';
+      noChild.hidden = !!child; nav.hidden = !child; quickRegion.hidden = !child;
+      if (!child) noChild.textContent = label(admin && access === 'write' ? 'noChild' : 'noChildRead');
       if (!child && captureOpen) reset();
-      if (captureOpen) { save.disabled = access !== 'write' || authorizationBlocked || writing; if (access !== 'write') formStatus.textContent = label('denied'); }
+      if (captureOpen) { save.disabled = !canWrite() || writing; if (!canWrite()) formStatus.textContent = label(child?.member ? 'denied' : 'inactiveChild'); }
       if (!child) { renderActions(); statisticsRequest++; for (const panel of Object.values(panels)) panel.hidden = true; status.textContent = sessionChanged ? label('sessionChanged') : ''; retry.hidden = true; return; }
       // Restore the selected panel after an unavailable or no-child state.
-      for (const key of views) panels[key].hidden = tabs[key].getAttribute('aria-selected') !== 'true';
+      if (!switchingChild) for (const key of views) panels[key].hidden = tabs[key].getAttribute('aria-selected') !== 'true';
       const readRevision = dataRevision;
       const [active, recentEvents] = await Promise.all([request('/events/active'), request('/events/latest')]);
       if (readRevision !== dataRevision) { refreshPending = true; return; }
@@ -683,15 +712,22 @@ export async function render(container, { signal } = {}) {
       const sleeps = active.events.filter(e => e.type === 'sleep');
       renderEvents(categoryNodes.sleep.active, sleeps, 'nothingActive', true);
       latestEvents = recentEvents.events;
-      renderActions(); await Promise.all([loadHistory(), loadToday(), loadStatistics()]); updateElapsed(); status.textContent = sessionChanged ? label('sessionChanged') : remoteNotice ? label('eventUnavailable') : ''; remoteNotice = false; retry.hidden = true;
+      renderActions(); await Promise.all([loadHistory(), loadToday(), loadStatistics()]); if (readRevision !== dataRevision) { refreshPending = true; return; } switchingChild = false; for (const key of views) panels[key].hidden = tabs[key].getAttribute('aria-selected') !== 'true'; updateElapsed(); status.textContent = sessionChanged ? label('sessionChanged') : !child.member ? label('inactiveChild') : remoteNotice ? label('eventUnavailable') : ''; remoteNotice = false; retry.hidden = true;
     } catch (error) {
-      if (!signal?.aborted) { if (authorizationBlocked) renderActions(); statisticsRequest++; status.textContent = message(error.message); retry.hidden = false; nav.hidden = true; noChild.hidden = true; if (captureOpen) { save.disabled = error.message === 'denied' || writing; formStatus.textContent = message(error.message); } for (const panel of Object.values(panels)) panel.hidden = true; }
+      if (!signal?.aborted) { if (authorizationBlocked) renderActions(); statisticsRequest++; status.textContent = message(error.message); retry.hidden = false; nav.hidden = true; noChild.hidden = true; quickRegion.hidden = true; if (captureOpen) { save.disabled = error.message === 'denied' || writing; formStatus.textContent = message(error.message); } for (const panel of Object.values(panels)) panel.hidden = true; }
     } finally {
       loading = false;
       if (refreshPending && !signal?.aborted) { refreshPending = false; queueMicrotask(refresh); }
     }
   }
   retry.addEventListener('click', refresh, { signal });
+  childSelector.addEventListener('change', () => {
+    const chosen = children.find(item => String(item.id) === childSelector.value);
+    if (!chosen || writing || (captureOpen && !requestClose())) { childSelector.value = child ? String(child.id) : ''; return; }
+    if (chosen.id === child?.id) return;
+    child = chosen; invalidateChildData();
+    renderActions(); refresh();
+  }, { signal });
   breastfeedingMode.addEventListener('change', showFields, { signal });
   ended.addEventListener('input', showFields, { signal });
   form.addEventListener('input', syncUnloadGuard, { signal });
@@ -700,7 +736,7 @@ export async function render(container, { signal } = {}) {
   closeDialog.addEventListener('click', requestClose, { signal });
   capture.addEventListener('cancel', event => { event.preventDefault(); requestClose(); }, { signal });
   form.addEventListener('submit', async event => {
-    event.preventDefault(); if (!child || writing || access !== 'write' || authorizationBlocked) return; setWriting(true); formStatus.textContent = '';
+    event.preventDefault(); if (writing || !canWrite()) return; setWriting(true); formStatus.textContent = '';
     try {
       if (draftChildId !== child.id) throw Error('conflict');
       const validQuantity = (input, key) => input.value === '' || Number.isInteger(Number(input.value)) || (editing?.details?.[key] === Number(input.value));

@@ -14,10 +14,11 @@ test('visual fixture is deterministic, bounded and matches independent weekly to
   const now = Date.parse(referenceInstant), rows = visualEvents(1);
   assert.deepEqual(rows, visualEvents(1)); assert.equal(rows.length, 163);
   const store = openStore(':memory:', { now: () => now });
+  store.createChild(101);
   try {
     for (const row of rows) store.create(row, 1);
     const boundaries = Array.from({ length: 8 }, (_, i) => new Date(Date.parse('2026-12-27T23:00:00Z') + i * 86400000).toISOString());
-    const days = store.statistics(boundaries).days;
+    const days = store.statistics(1, boundaries).days;
     assert.deepEqual(days.map(day => day.bottle.ml), [342, 394, 360, 498, 450, 502, 454]);
     assert.deepEqual(days.map(day => day.complementaryFood.grams), [51, 65, 79, 52, 48, 121, 85]);
     assert.deepEqual(days.map(day => day.complementaryFood.unknownAmount), [0, 0, 0, 1, 0, 0, 0]);

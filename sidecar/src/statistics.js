@@ -2,7 +2,7 @@ import { DecimalSum } from './decimal-sum.js';
 
 const fail = () => { throw Object.assign(new Error('invalid_input'), { code: 'invalid_input' }); };
 
-export function statistics(db, boundaries, asOf) {
+export function statistics(db, boundaries, asOf, childId) {
   if (!Array.isArray(boundaries) || boundaries.length < 2 || boundaries.length > 8) fail();
   const times = boundaries.map(value => Date.parse(value));
   if (times.some(value => !Number.isFinite(value)) || times.at(-1) - times[0] > 8 * 86400000 ||
@@ -20,7 +20,8 @@ export function statistics(db, boundaries, asOf) {
     all: { end: -Infinity, ms: 0 }, completed: { end: -Infinity, ms: 0 },
   }])));
   const add = (target, start, end) => { if (end > target.end) target.ms += Math.max(0, end - Math.max(start, target.end)); target.end = Math.max(target.end, end); };
-  const child = db.prepare('SELECT id FROM children ORDER BY id LIMIT 1').get();
+  if (!Number.isSafeInteger(childId) || childId < 1) fail();
+  const child = db.prepare('SELECT id FROM children WHERE id=?').get(childId);
   if (!child) throw Object.assign(new Error('not_found'), { code: 'not_found' });
   const from = new Date(times[0]).toISOString(), to = new Date(times.at(-1)).toISOString();
   const rows = db.prepare(`SELECT type,started_at,ended_at,details FROM events WHERE child_id=? AND type IN ('breastfeeding','bottle','complementary_food','diaper','sleep') AND started_at<? AND (started_at>=? OR (type IN ('sleep','breastfeeding') AND COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 AND (ended_at IS NULL OR ended_at>?))) ORDER BY started_at,id`).iterate(child.id, to, from, from);

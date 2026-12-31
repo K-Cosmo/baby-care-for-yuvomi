@@ -52,19 +52,20 @@ export function openStore(path, { now = Date.now } = {}) {
   try {
     db.exec('PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA busy_timeout=5000;');
     const version = db.prepare('PRAGMA user_version').get().user_version;
-    if (version > 2) throw Error('Unsupported database version');
+    if (version !== 0 && version !== 3) throw Error('Unsupported database version');
+    if (version === 0 && db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()) throw Error('Unsupported database version');
     if (version === 0) db.exec(`BEGIN IMMEDIATE;
-    CREATE TABLE children (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL);
-    INSERT INTO children(created_at) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+    CREATE TABLE children (id INTEGER PRIMARY KEY AUTOINCREMENT, yuvomi_user_id INTEGER NOT NULL UNIQUE CHECK(yuvomi_user_id > 0), created_at TEXT NOT NULL);
     CREATE TABLE events (id TEXT PRIMARY KEY, child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
       type TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, details TEXT NOT NULL, notes TEXT NOT NULL,
       creator INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, revision INTEGER NOT NULL);
     CREATE INDEX events_history ON events(child_id, started_at DESC, id DESC);
     CREATE TABLE requests (id TEXT PRIMARY KEY, payload TEXT NOT NULL, child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE);
-      PRAGMA user_version=1; COMMIT;`);
-    if (version < 2) db.exec(`BEGIN IMMEDIATE;
       CREATE INDEX events_type_time ON events(child_id, type, started_at DESC, id DESC);
-      PRAGMA user_version=2; COMMIT;`);
+      PRAGMA user_version=3; COMMIT;`);
+    const columns = db.prepare('PRAGMA table_info(children)').all().map(column => column.name);
+    const uniqueMember = db.prepare('PRAGMA index_list(children)').all().some(index => index.unique && db.prepare(`PRAGMA index_info('${index.name.replaceAll("'", "''")}')`).all().map(column => column.name).join(',') === 'yuvomi_user_id');
+    if (columns.join(',') !== 'id,yuvomi_user_id,created_at' || !uniqueMember) throw Error('Unsupported database version');
   } catch (error) {
     db.close();
     throw error;
@@ -84,14 +85,20 @@ export function openStore(path, { now = Date.now } = {}) {
   };
   return {
     close: () => db.close(),
-    statistics: boundaries => {
+    statistics: (childId, boundaries) => {
       const normalized = boundaries.map(instant);
       db.exec('BEGIN');
-      try { const result = statistics(db, normalized, now()); db.exec('COMMIT'); return result; }
+      try { const result = statistics(db, normalized, now(), childId); db.exec('COMMIT'); return result; }
       catch (error) { db.exec('ROLLBACK'); throw error; }
     },
-    child: () => db.prepare('SELECT id, created_at AS createdAt FROM children ORDER BY id LIMIT 1').get() ?? null,
-    createChild: () => tx(() => { if (db.prepare('SELECT 1 FROM children LIMIT 1').get()) fail('conflict'); db.prepare('INSERT INTO children(created_at) VALUES(?)').run(new Date().toISOString()); return db.prepare('SELECT id, created_at AS createdAt FROM children ORDER BY id DESC LIMIT 1').get(); }),
+    children: () => db.prepare('SELECT id, yuvomi_user_id AS yuvomiUserId, created_at AS createdAt FROM children ORDER BY id').all(),
+    child: id => db.prepare('SELECT id, yuvomi_user_id AS yuvomiUserId, created_at AS createdAt FROM children WHERE id=?').get(id) ?? null,
+    createChild: yuvomiUserId => tx(() => {
+      if (!Number.isSafeInteger(yuvomiUserId) || yuvomiUserId < 1) fail('invalid_input');
+      if (db.prepare('SELECT 1 FROM children WHERE yuvomi_user_id=?').get(yuvomiUserId)) fail('conflict');
+      const result = db.prepare('INSERT INTO children(yuvomi_user_id,created_at) VALUES(?,?)').run(yuvomiUserId, new Date().toISOString());
+      return db.prepare('SELECT id, yuvomi_user_id AS yuvomiUserId, created_at AS createdAt FROM children WHERE id=?').get(result.lastInsertRowid);
+    }),
     removeChild: id => tx(() => { if (!db.prepare('DELETE FROM children WHERE id=?').run(id).changes) fail('not_found'); }),
     create: (input, creator) => tx(() => {
       const previous = typeof input?.id === 'string' && uuid.test(input.id) ? get(input.id.toLowerCase()) : null;
@@ -105,15 +112,15 @@ export function openStore(path, { now = Date.now } = {}) {
       db.prepare('INSERT INTO requests VALUES(?,?,?)').run(e.id, payload, e.childId);
       return get(e.id);
     }),
-    update: (id, revision, input) => tx(() => {
-      const prior = get(id); if (!prior) fail('not_found');
+    update: (childId, id, revision, input) => tx(() => {
+      const prior = get(id); if (!prior || prior.childId !== childId) fail('not_found');
       if (!Number.isSafeInteger(revision) || revision !== prior.revision) fail('stale_revision');
       const e = validateEvent(input, now(), prior); if (e.id !== id || e.childId !== prior.childId || e.type !== prior.type) fail('invalid_input');
       overlap(e);
       db.prepare('UPDATE events SET started_at=?,ended_at=?,details=?,notes=?,updated_at=?,revision=revision+1 WHERE id=?').run(e.startedAt, e.endedAt, JSON.stringify(e.details), e.notes, new Date().toISOString(), id);
       return get(id);
     }),
-    remove: (id, revision) => tx(() => { const prior = get(id); if (!prior) fail('not_found'); if (!Number.isSafeInteger(revision) || prior.revision !== revision) fail('stale_revision'); db.prepare('DELETE FROM events WHERE id=?').run(id); }),
+    remove: (childId, id, revision) => tx(() => { const prior = get(id); if (!prior || prior.childId !== childId) fail('not_found'); if (!Number.isSafeInteger(revision) || prior.revision !== revision) fail('stale_revision'); db.prepare('DELETE FROM events WHERE id=? AND child_id=?').run(id, childId); }),
     active: id => db.prepare("SELECT * FROM events WHERE child_id=? AND ended_at IS NULL AND type IN ('sleep','breastfeeding') AND COALESCE(json_extract(details,'$.durationUnknown'),0)<>1 ORDER BY started_at DESC,id DESC").all(id).map(row),
     latest: id => ['breastfeeding', 'bottle', 'complementary_food', 'diaper', 'sleep', 'note'].map(type => row(db.prepare('SELECT * FROM events WHERE child_id=? AND type=? ORDER BY started_at DESC,id DESC LIMIT 1').get(id, type))).filter(Boolean),
     sleepNeighbors: (id, from, to) => {

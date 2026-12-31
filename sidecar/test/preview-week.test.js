@@ -8,6 +8,7 @@ test('synthetic preview week is deterministic and valid at the isolated referenc
   const entries = previewWeek(1), now = Date.parse('2027-01-04T09:00:00Z');
   assert.deepEqual(entries, previewWeek(1)); assert.equal(entries.length, 144);
   const store = openStore(':memory:', { now: () => now });
+  store.createChild(101);
   try {
     for (const item of entries) store.create(item, 1);
     for (const [index, day] of ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03'].entries()) {
@@ -19,7 +20,7 @@ test('synthetic preview week is deterministic and valid at the isolated referenc
     assert.ok(entries.some(event => event.type === 'complementary_food' && !('grams' in event.details)));
     assert.ok(entries.some(event => event.type === 'complementary_food' && event.details.grams === 0));
     assert.ok(entries.some(event => event.type === 'bottle' && event.details.ml === 0));
-    const stats = store.statistics(['2026-12-27T23:00:00Z', '2026-12-28T23:00:00Z', '2026-12-29T23:00:00Z', '2026-12-30T23:00:00Z', '2026-12-31T23:00:00Z', '2027-01-01T23:00:00Z', '2027-01-02T23:00:00Z', '2027-01-03T23:00:00Z']);
+    const stats = store.statistics(1, ['2026-12-27T23:00:00Z', '2026-12-28T23:00:00Z', '2026-12-29T23:00:00Z', '2026-12-30T23:00:00Z', '2026-12-31T23:00:00Z', '2027-01-01T23:00:00Z', '2027-01-02T23:00:00Z', '2027-01-03T23:00:00Z']);
     assert.deepEqual(stats.days.map(day => day.diapers.total), [5, 6, 7, 8, 9, 5, 6]);
     assert.ok(stats.days.every(day => day.sleep.completedMs > 0));
     assert.ok(new Set(stats.days.map(day => day.sleep.completedMs)).size > 3);
@@ -43,5 +44,6 @@ test('diagnostic week uses a deterministic completed Berlin calendar week', () =
   assert.equal(rows[0].startedAt, '2026-12-21T04:30:00.000Z');
   assert.ok(rows.every(row => Date.parse(row.startedAt) < now && (!row.endedAt || Date.parse(row.endedAt) < now)));
   const store = openStore(':memory:', { now: () => now });
+  store.createChild(101);
   try { for (const row of rows) store.create(row, 1); } finally { store.close(); }
 });

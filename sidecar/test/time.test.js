@@ -6,6 +6,7 @@ test('duration formatting keeps nonzero days, hours and minutes in the applicati
   for (const [locale, expected] of [['de', ['0 Min.', '59 Min.', '1 Std.', '1 Std. 5 Min.', '1 Tg. 1 Min.']], ['en', ['0 min', '59 min', '1 hr', '1 hr 5 min', '1 day 1 min']]]) {
     assert.deepEqual([0, 59, 60, 65, 1441].map(minutes => formatDuration(minutes * 60000, locale)), expected);
   }
+  assert.equal(formatDuration((2469 * 1440 + 7 * 60 + 22) * 60000, 'en'), '2,469 days 7 hr 22 min');
   assert.throws(() => formatDuration(NaN, 'en'), /invalid_time/);
 });
 

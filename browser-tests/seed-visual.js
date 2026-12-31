@@ -10,7 +10,7 @@ if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) 
 mock.timers.enable({ apis: ['Date'], now: Date.parse(referenceInstant) });
 const store = openStore(`${dir}/baby-care.sqlite`, { now: () => Date.parse(referenceInstant) });
 try {
-  const child = store.child();
+  const child = store.createChild(1);
   if (!child) throw Error('Missing synthetic child');
   const events = visualEvents(child.id);
   for (const event of events) store.create(event, 1);

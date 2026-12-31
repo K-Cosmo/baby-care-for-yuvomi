@@ -36,7 +36,7 @@ test('weekly line charts retain exact values and distinguish missing and zero da
   globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
   globalThis.fetch = async path => {
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
-    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child' } }] });
     if (path.includes('/statistics?')) {
       const bounds = new URL(path, 'https://test.example').searchParams.getAll('boundary');
       return Response.json({ asOf: new Date(Date.parse(bounds.at(-1)) - 1).toISOString(), activeSleep: false, latestMealAt: new Date(Date.parse(bounds.at(-1)) - 1 - 75 * 60000).toISOString(), latestDiaperAt: null, lastSleepEndAt: null,
@@ -132,8 +132,8 @@ test('category statistics precede events and duplicate latest entries are suppre
   const earlier = { id: 'b', revision: 1, type: 'bottle', startedAt: new Date(Date.now() - 172800000).toISOString(), endedAt: null, details: { ml: 50 }, notes: '' };
   globalThis.fetch = async path => {
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
-    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
-    if (path.endsWith('/events/latest')) return Response.json({ events: [today, earlier] });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child' } }] });
+    if (path.includes('/events/latest?')) return Response.json({ events: [today, earlier] });
     if (path.includes('/events?')) return Response.json({ events: [today], next: null, sleepNeighbors: [] });
     return Response.json({ events: [], next: null, sleepNeighbors: [] });
   };
@@ -173,7 +173,7 @@ test('overview shows truthful metrics and reveals today in batches without losin
   let hasIntervals = false;
   globalThis.fetch = async path => {
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
-    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child' } }] });
     if (path.includes('/statistics?')) return Response.json({ asOf: new Date(now).toISOString(), latestMealAt: null, days: [{ from: new Date(now - 3600000).toISOString(), to: new Date(now + 3600000).toISOString(), diapers: { total: hasIntervals ? 2 : 0 }, sleep: { completedMs: hasIntervals ? 1200000 : 0, ongoingMs: 0, timeline: { complete: true, segments: hasIntervals ? [{ kind: 'wake', from: new Date(now - 600000).toISOString(), to: new Date(now - 300000).toISOString() }] : [] } } }] });
     if (path.includes('/events?')) { const u = new URL(path, 'https://test.example'); const start = u.searchParams.has('cursorId') ? events.findIndex(e => e.id === u.searchParams.get('cursorId')) + 1 : 0; const page = events.slice(start, start + 100); return Response.json({ events: page, next: start + 100 < events.length ? { startedAt: page.at(-1).startedAt, id: page.at(-1).id } : null, sleepNeighbors: [] }); }
     return Response.json({ events: [], next: null, sleepNeighbors: [] });
@@ -213,7 +213,7 @@ test('statistics discard responses after a tab change and show errors instead of
   let delay = false, release, fail = false;
   globalThis.fetch = async path => {
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
-    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child' } }] });
     if (path.includes('/statistics?')) {
       if (fail) return Response.json({ error: 'unavailable' }, { status: 503 });
       const bounds = new URL(path, 'https://test.example').searchParams.getAll('boundary');
@@ -273,7 +273,7 @@ test('dirty-dialog dismissal and capture switches require confirmation; failed a
   globalThis.fetch = async (path, options = {}) => {
     if (options.method === 'POST') { posted = JSON.parse(options.body); postCount++; if (hold) await new Promise(resolve => { release = resolve; }); return failWrite ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json({ event: posted }, { status: 201 }); }
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
-    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child' } }] });
     if (path.includes('/events?')) {
       const later = new URL(path, 'https://test.example').searchParams.has('cursorAt');
       return Response.json({ events: later ? entries.slice(100) : entries.slice(0, 100), next: later ? null : { startedAt: entries[99].startedAt, id: entries[99].id }, sleepNeighbors: [] });
@@ -383,7 +383,7 @@ test('all breastfeeding modes edit through the real API without self-conflict or
   const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
   const controller = new AbortController();
   const app = createApp({ yuvomiUrl: 'http://example.test', dataPath: ':memory:', allowedOrigin: 'https://test.example',
-    fetchImpl: async () => Response.json({ user: { id: 1, access_scope: 'family' }, permissions: { admin: true, modules: { 'ext:baby-care': 'write' } } }) });
+    fetchImpl: async url => url.pathname === '/api/v1/family/members' ? Response.json({ data: [{ id: 101, display_name: 'Synthetic child' }] }) : Response.json({ user: { id: 1, access_scope: 'family' }, permissions: { admin: true, modules: { 'ext:baby-care': 'write' } } }) });
   const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
   let source = await readFile(sourceUrl, 'utf8');
   source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
@@ -404,6 +404,8 @@ test('all breastfeeding modes edit through the real API without self-conflict or
   };
   try {
     const csrf = await (await fetch('/api/extensions/baby-care/csrf')).json();
+    const created = await fetch('/api/extensions/baby-care/children', { method: 'POST', headers: { 'content-type': 'application/json', 'x-baby-care-csrf': csrf.token }, body: JSON.stringify({ yuvomiUserId: 101 }) });
+    assert.equal(created.status, 201);
     const base = { childId: 1, type: 'breastfeeding', details: { side: 'left' }, notes: '' };
     const fixtures = [
       { ...base, id: '00000000-0000-4000-8000-000000000011', startedAt: '2020-03-29T09:00:12.123Z', endedAt: '2020-03-29T09:30:45.456Z', notes: 'finished original' },
@@ -454,7 +456,7 @@ test('breastfeeding edit can be opened from an existing capture and from an acti
   const event = { id: '00000000-0000-4000-8000-000000000001', childId: 1, type: 'breastfeeding', startedAt: '2020-03-29T10:00:00.123Z', endedAt: null, details: { side: 'left' }, notes: 'original', revision: 1 };
   globalThis.fetch = async path => {
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
-    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child' } }] });
     return Response.json({ events: [event], next: null, sleepNeighbors: [] });
   };
   try {
@@ -493,9 +495,9 @@ test('legacy fractional food edits preserve the value and reject a changed fract
   let patch;
   globalThis.fetch = async (path, options = {}) => {
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
-    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child' } }] });
     if (options.method === 'PATCH') { patch = JSON.parse(options.body); return Response.json({ event }); }
-    if (path.endsWith('/events/active')) return Response.json({ events: [] });
+    if (path.includes('/events/active?')) return Response.json({ events: [] });
     return Response.json({ events: [event], next: null, sleepNeighbors: [] });
   };
   try {
@@ -530,7 +532,7 @@ test('permission loss blocks a draft and identity change clears it', async () =>
   let actor = 1, access = 'write', rejected = false, writes = 0;
   globalThis.fetch = async (path, options = {}) => {
     if (path.endsWith('/csrf')) return rejected ? Response.json({}, { status: 403 }) : Response.json({ userId: actor, token: 'test', access, admin: true });
-    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child' } }] });
     if (options.method === 'POST') writes++;
     return Response.json({ events: [], next: null, sleepNeighbors: [] });
   };
@@ -569,7 +571,7 @@ test('event action keeps its focused card during refresh and reports a removed e
   const event = { id: '00000000-0000-4000-8000-000000000001', childId: 1, type: 'bottle', startedAt: new Date().toISOString(), endedAt: null, details: { ml: 10 }, notes: '', revision: 1 };
   globalThis.fetch = async path => {
     if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
-    if (path.endsWith('/child')) return Response.json({ child: { id: 1 } });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child' } }] });
     return Response.json({ events: present ? [event] : [], next: null, sleepNeighbors: [] });
   };
   try {
@@ -602,7 +604,7 @@ test('household settings loads its module-local stylesheet and preserves authori
   globalThis.document = { createElement: tag => new NodeFixture(tag) };
   globalThis.fetch = async path => path.endsWith('/csrf')
     ? Response.json({ userId: 1, token: 'test', access: 'write', admin: true })
-    : Response.json({ child: { id: 1 } });
+    : path.endsWith('/children') ? Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child', avatarData: 'data:image/png;base64,AAAA' } }, { id: 2, yuvomiUserId: 102, member: { id: 102, displayName: 'Second child', avatarData: 'https://example.invalid/avatar.png' } }] }) : Response.json({ members: [{ id: 101, displayName: 'Synthetic child' }, { id: 102, displayName: 'Second child' }] });
   try {
     const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
     const root = new NodeFixture('root'); await render(root, { section: 'household' });
@@ -611,6 +613,85 @@ test('household settings loads its module-local stylesheet and preserves authori
     assert.equal(sheet.href, new URL('./style.css', sourceUrl).href);
     const panel = all(root).find(node => node.className === 'baby-care-settings');
     assert.ok(panel);
-    assert.equal(all(panel).find(node => node.tag === 'button').className, 'btn btn--danger-outline');
+    const remove = all(panel).find(node => node.tag === 'button' && node.getAttribute('aria-label')?.startsWith('removeChild:'));
+    assert.ok(remove); assert.equal(remove.className, 'btn btn--secondary baby-care-settings__delete');
+    const avatars = all(panel).filter(node => node.tag === 'img'); assert.equal(avatars.length, 1);
+    assert.equal(avatars[0].src, 'data:image/png;base64,AAAA'); assert.equal(avatars[0].alt, '');
   } finally { globalThis.document = originalDocument; globalThis.fetch = originalFetch; }
+});
+
+test('child switch keeps dirty drafts and discards delayed results from the previous profile', async () => {
+  const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
+  let source = await readFile(sourceUrl, 'utf8');
+  source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
+    .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
+    .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => false, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  const children = [{ id: 1, member: { id: 11, displayName: 'First' } }, { id: 2, member: { id: 12, displayName: 'Second' } }];
+  const makeEvent = id => ({ id: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`, childId: id, type: 'bottle', startedAt: new Date().toISOString(), endedAt: null, details: { ml: id * 10 }, notes: `child ${id}`, revision: 1 });
+  let hold = false, release, blocked = false;
+  globalThis.fetch = async path => {
+    if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
+    if (path.endsWith('/children')) return Response.json({ children });
+    if (path.includes('/events/active?')) return Response.json({ events: [] });
+    if (path.includes('/events/latest?')) return Response.json({ events: [makeEvent(Number(new URL(path, 'https://test.example').searchParams.get('childId')))] });
+    if (path.includes('/events?')) {
+      const id = Number(new URL(path, 'https://test.example').searchParams.get('childId'));
+      if (hold && id === 1 && !blocked) { blocked = true; await new Promise(resolve => { release = resolve; }); }
+      return Response.json({ events: [makeEvent(id)], next: null, sleepNeighbors: [] });
+    }
+    if (path.includes('/statistics?')) throw Error('unavailable');
+    return Response.json({});
+  };
+  try {
+    const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    const root = new NodeFixture('root'); await render(root, { signal: controller.signal });
+    const find = predicate => all(root).find(predicate);
+    const selector = find(node => node.tag === 'select' && node.getAttribute('aria-label') === 'selectChild');
+    assert.equal(selector.hidden, false); assert.match(root.textContent, /child 1/);
+    await find(node => node.tag === 'button' && node.textContent === 'bottle').fire('click');
+    const capture = find(node => node.className === 'baby-care__capture');
+    all(capture).find(node => node.tag === 'input' && node.type === 'number').value = '42';
+    selector.value = '2'; await selector.fire('change');
+    assert.equal(selector.value, '1'); assert.equal(capture.hidden, false);
+    globalThis.window.confirm = () => true;
+    await find(node => node.tag === 'button' && node.textContent === 'cancel').fire('click');
+    hold = true;
+    const refresh = find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    for (let i = 0; i < 10 && !blocked; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(blocked, true);
+    selector.value = '2'; await selector.fire('change');
+    release(); await refresh;
+    for (let i = 0; i < 10 && !root.textContent.includes('child 2'); i++) await new Promise(resolve => setImmediate(resolve));
+    assert.match(root.textContent, /child 2/); assert.doesNotMatch(root.textContent, /child 1/);
+    children[1].member = null;
+    await find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    assert.equal(find(node => node.tag === 'button' && node.textContent === 'bottle').disabled, true);
+    const childCards = all(root).filter(node => node.tag === 'article' && node.textContent.includes('child 2'));
+    assert.ok(childCards.length); assert.ok(childCards.every(card => !all(card).some(node => node.tag === 'button' && node.getAttribute('aria-label')?.startsWith('edit:'))));
+  } finally { release?.(); controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
+});
+
+test('empty profile state hides capture and does not offer read-only users profile management', async () => {
+  const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
+  const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
+  let source = await readFile(sourceUrl, 'utf8');
+  source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
+    .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
+    .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  globalThis.fetch = async path => path.endsWith('/csrf') ? Response.json({ userId: 1, token: 'test', access: 'read', admin: false }) : Response.json({ children: [] });
+  const controller = new AbortController();
+  try {
+    const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    const root = new NodeFixture('root'); await render(root, { signal: controller.signal });
+    const nodes = all(root), capture = nodes.find(node => node.className === 'baby-care__section baby-care__capture-zone');
+    const notice = nodes.find(node => node.className === 'baby-care__notice');
+    assert.equal(capture.hidden, true); assert.equal(notice.hidden, false); assert.equal(notice.textContent, 'noChildRead');
+    assert.equal(nodes.find(node => node.className === 'baby-care__tabs').hidden, true);
+  } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
 });

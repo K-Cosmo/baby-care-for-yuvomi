@@ -11,8 +11,10 @@ test('API enforces session permissions, origin, CSRF, revisions and duplication'
   let level = 'write';
   let admin = true;
   const app = createApp({ yuvomiUrl: 'http://example.test', dataPath: ':memory:', allowedOrigin: origin,
-    fetchImpl: async (_url, options) => Response.json({ user: { id: options.headers.cookie.includes('other') ? 10 : 9, access_scope: 'family' }, permissions: { admin, modules: { 'ext:baby-care': level } } }) });
+    fetchImpl: async (_url, options) => _url.pathname === '/api/v1/family/members' ? Response.json({ data: [{ id: 101, display_name: 'Synthetic one' }, { id: 102, display_name: 'Synthetic two' }] }) : Response.json({ user: { id: options.headers.cookie.includes('other') ? 10 : 9, access_scope: 'family' }, permissions: { admin, modules: { 'ext:baby-care': level } } }) });
   async function call(path, { method = 'GET', body, cookie = 'yuvomi.sid=synthetic', token, requestOrigin = origin, rawUrl } = {}) {
+    if (/^\/(statistics|events)(?:[/?]|$)/.test(path) && method === 'GET') path += (path.includes('?') ? '&' : '?') + 'childId=1';
+    if (/^\/events\/[0-9a-f-]{36}$/.test(path) && method === 'DELETE') body = { ...body, childId: 1 };
     const request = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
     Object.assign(request, { method, url: rawUrl ?? prefix + path, headers: { cookie, origin: requestOrigin, 'content-type': 'application/json', ...(token ? { 'x-baby-care-csrf': token } : {}) } });
     const headers = {};
@@ -22,12 +24,13 @@ test('API enforces session permissions, origin, CSRF, revisions and duplication'
   }
   try {
     assert.equal((await call('', { rawUrl: 'http://[' })).code, 400);
-    assert.equal((await call('/child', { cookie: '' })).code, 401);
+    assert.equal((await call('/children', { cookie: '' })).code, 401);
     const stats = '/statistics?boundary=2020-03-29T00%3A00%3A00Z&boundary=2020-03-30T00%3A00%3A00Z';
     assert.equal((await call(stats, { cookie: '' })).code, 401);
     const csrf = await call('/csrf');
     assert.equal(csrf.code, 200);
     const token = csrf.body.token, cookie = 'yuvomi.sid=synthetic; ' + csrf.headers['set-cookie'].split(';')[0];
+    assert.equal((await call('/children', { method: 'POST', body: { yuvomiUserId: 101 }, cookie, token })).code, 201);
     assert.equal((await call('/events', { method: 'POST', body: event, cookie })).code, 403);
     assert.equal((await call('/events', { method: 'POST', body: event, cookie, token, requestOrigin: 'https://attacker.example' })).code, 403);
     assert.equal((await call('/events', { method: 'POST', body: event, cookie: cookie.replace('synthetic', 'other'), token })).code, 403);
@@ -41,7 +44,7 @@ test('API enforces session permissions, origin, CSRF, revisions and duplication'
     assert.equal((await call('/events', { method: 'POST', body: event, cookie, token })).code, 403);
     level = 'write';
     admin = false;
-    assert.equal((await call('/child', { method: 'DELETE', body: {}, cookie, token })).code, 403);
+    assert.equal((await call('/children', { method: 'DELETE', body: {}, cookie, token })).code, 403);
     admin = true;
     assert.equal((await call('/events', { method: 'POST', body: event, cookie, token })).code, 201);
     const shared = await call('/events?from=2020-03-29T00%3A00%3A00Z&to=2020-03-30T00%3A00%3A00Z', { cookie: 'yuvomi.sid=other' });
@@ -69,13 +72,13 @@ test('API enforces session permissions, origin, CSRF, revisions and duplication'
     const stale = await call('/events/' + event.id, { method: 'DELETE', body: { revision: 1 }, cookie, token });
     assert.equal(stale.code, 409); assert.equal(stale.body.error, 'stale_revision');
     assert.equal((await call('/events/' + event.id, { method: 'DELETE', body: { revision: 2 }, cookie, token })).code, 200);
-    assert.equal((await call('/child', { method: 'DELETE', body: { childId: 1 }, cookie, token })).code, 200);
+    assert.equal((await call('/children', { method: 'DELETE', body: { childId: 1 }, cookie, token })).code, 200);
     assert.equal((await call(stats)).code, 404);
-    const replacement = await call('/child', { method: 'POST', body: {}, cookie, token });
+    const replacement = await call('/children', { method: 'POST', body: { yuvomiUserId: 102 }, cookie, token });
     assert.equal(replacement.code, 201);
     assert.notEqual(replacement.body.child.id, 1);
-    assert.equal((await call('/child', { method: 'DELETE', body: { childId: 1 }, cookie, token })).code, 404);
-    assert.equal((await call('/child')).body.child.id, replacement.body.child.id);
+    assert.equal((await call('/children', { method: 'DELETE', body: { childId: 1 }, cookie, token })).code, 404);
+    assert.equal((await call('/children')).body.children[0].id, replacement.body.child.id);
   } finally { app.emit('close'); }
 });
 

@@ -28,7 +28,7 @@ const test = base.extend({
 const origin = 'http://127.0.0.1:13002';
 const password = 'Synthetic-MVP-only-729!';
 const prefix = '/api/extensions/baby-care';
-let admin, member, adminCsrf, memberId;
+let admin, member, adminCsrf, memberId, currentChildId;
 
 async function login(api, username) {
   const response = await api.post('/api/v1/auth/login', { data: { username, password } });
@@ -62,17 +62,18 @@ async function permissions(level) {
 async function resetChild() {
   const csrfResponse = await admin.get(prefix + '/csrf'); expect(csrfResponse.status()).toBe(200);
   const { token } = await csrfResponse.json();
-  const current = await (await admin.get(prefix + '/child')).json();
+  const current = await (await admin.get(prefix + '/children')).json();
   const headers = { 'x-baby-care-csrf': token };
-  if (current.child) expect((await admin.delete(prefix + '/child', { headers, data: { childId: current.child.id } })).status()).toBe(200);
-  expect((await admin.post(prefix + '/child', { headers, data: {} })).status()).toBe(201);
+  for (const child of current.children) expect((await admin.delete(prefix + '/children', { headers, data: { childId: child.id } })).status()).toBe(200);
+  const created = await admin.post(prefix + '/children', { headers, data: { yuvomiUserId: memberId } });
+  expect(created.status()).toBe(201); currentChildId = (await created.json()).child.id;
 }
-async function useSession(page, api, locale = 'en', theme = 'light', numberLocale = null, fixedTime = false) {
+async function useSession(page, api, locale = 'en', theme = 'light', numberLocale = null, fixedTime = false, referenceTime = '2020-03-28T12:00:00Z') {
   const cookies = (await api.storageState()).cookies;
   await page.context().addCookies(cookies.filter(cookie => cookie.name === 'yuvomi.sid'));
   await page.addInitScript(({ locale, theme, numberLocale }) => { localStorage.setItem('yuvomi-locale', locale); localStorage.setItem('yuvomi-theme', theme); if (numberLocale) localStorage.setItem('yuvomi-number-locale', numberLocale); }, { locale, theme, numberLocale });
-  if (fixedTime) await page.clock.setFixedTime(new Date('2020-03-28T12:00:00Z'));
-  else await page.clock.install({ time: new Date('2020-03-28T12:00:00Z') });
+  if (fixedTime) await page.clock.setFixedTime(new Date(referenceTime));
+  else await page.clock.install({ time: new Date(referenceTime) });
   await page.goto('/m/baby-care');
   await expect(page.getByRole('tab', { name: locale === 'de' ? 'Übersicht' : 'Overview' })).toBeVisible();
   await expect(page.locator('.baby-care__status')).toHaveText('');
@@ -267,7 +268,7 @@ test('complementary food capture, shared corrections and separate statistics', a
   await expect(form.getByLabel('Amount eaten (g, optional)')).toHaveValue('1');
   await form.getByLabel('Notes (optional)').fill('synthetic food corrected');
   await save(form);
-  const latestFood = (await (await page.request.get(prefix + '/events/latest')).json()).events.find(item => item.type === 'complementary_food');
+  const latestFood = (await (await page.request.get(prefix + '/events/latest?childId=' + currentChildId)).json()).events.find(item => item.type === 'complementary_food');
   expect(latestFood.details.grams).toBe(1);
   card = await eventCard(page, 'synthetic food corrected');
   await eventAction(card, 'Edit');
@@ -327,7 +328,7 @@ test('complementary food capture, shared corrections and separate statistics', a
   await expect(page.getByRole('tabpanel', { name: 'Nutrition' }).locator('.baby-care__statistics')).toContainText('Food meals: 1');
   // Create only synthetic records via the API, then restore historical values in this run's isolated database.
   const { token } = await (await admin.get(prefix + '/csrf')).json();
-  const { child } = await (await admin.get(prefix + '/child')).json();
+  const { children: [child] } = await (await admin.get(prefix + '/children')).json();
   const legacy = [
     { id: '00000000-0000-4000-8000-000000000091', type: 'complementary_food', details: { food: 'Legacy pear', grams: 1 }, notes: 'legacy food synthetic' },
     { id: '00000000-0000-4000-8000-000000000092', type: 'bottle', details: { ml: 1 }, notes: 'legacy bottle synthetic' },
@@ -362,7 +363,7 @@ test('complementary food capture, shared corrections and separate statistics', a
     await edit.getByLabel('Notes (optional)').fill(notes + ' edited');
     await save(edit);
     await expect((await eventCard(page, notes + ' edited'))).toContainText(amount);
-    const response = await (await admin.get(prefix + '/events?from=2020-03-27T23%3A00%3A00Z&to=2020-03-28T23%3A00%3A00Z')).json();
+    const response = await (await admin.get(prefix + '/events?from=2020-03-27T23%3A00%3A00Z&to=2020-03-28T23%3A00%3A00Z&childId=' + currentChildId)).json();
     expect(response.events.find(item => item.id === legacy.find(item => item.notes === notes).id).details[field.startsWith('Amount') ? 'grams' : 'ml']).toBe(Number(raw));
   }
   const legacyNutrition = await tab(page, 'Nutrition');
@@ -490,7 +491,7 @@ test('revoked member session cannot access the sidecar', async ({ browser }) => 
 
 test('administrator removes and recreates child data in Yuvomi settings', async ({ page }) => {
   await useSession(page, admin);
-  const oldChild = (await (await page.request.get(prefix + '/child')).json()).child;
+  const oldChild = (await (await page.request.get(prefix + '/children')).json()).children[0];
   expect(oldChild).toBeTruthy();
   const form = await capture(page, 'Nutrition', 'Bottle');
   await form.getByLabel('Consumed volume (ml)').fill('60');
@@ -498,11 +499,12 @@ test('administrator removes and recreates child data in Yuvomi settings', async 
   await page.goto('/settings/modules/ext/baby-care');
   const settings = page.locator('.baby-care-settings'); await expect(settings).toBeVisible();
   page.once('dialog', dialog => dialog.accept());
-  await settings.getByRole('button', { name: 'Remove all child data' }).click();
-  await expect(settings.getByRole('button', { name: 'Create child record' })).toBeVisible();
-  await settings.getByRole('button', { name: 'Create child record' }).click();
-  await expect(settings.getByRole('button', { name: 'Remove all child data' })).toBeEnabled();
-  const replacement = (await (await page.request.get(prefix + '/child')).json()).child;
+  await settings.getByRole('button', { name: /Remove all child data/ }).click();
+  await expect(settings.getByRole('button', { name: 'Link child' })).toBeVisible();
+  await settings.getByLabel('Select family member').selectOption(String(memberId));
+  await settings.getByRole('button', { name: 'Link child' }).click();
+  await expect(settings.getByRole('button', { name: /Remove all child data/ })).toBeEnabled();
+  const replacement = (await (await page.request.get(prefix + '/children')).json()).children[0];
   expect(replacement?.id).toBeTruthy();
   expect(replacement.id).not.toBe(oldChild.id);
   await page.goto('/m/baby-care');
@@ -618,7 +620,7 @@ test('responsive layouts, keyboard selection, localization and themes', async ({
 
 test('statistics show recorded day and Monday-based week with derived sleep intervals', async ({ page }, testInfo) => {
   const { token } = await (await admin.get(prefix + '/csrf')).json();
-  const { child } = await (await admin.get(prefix + '/child')).json();
+  const { children: [child] } = await (await admin.get(prefix + '/children')).json();
   const seed = [
     { type: 'breastfeeding', startedAt: '2020-03-28T07:00:00Z', endedAt: null, details: { side: 'unknown', durationUnknown: true } },
     { type: 'bottle', startedAt: '2020-03-28T08:00:00Z', endedAt: null, details: { ml: 90 } },
@@ -655,7 +657,7 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
   ];
   const weekBoundaries = ['2020-03-22T23:00:00.000Z','2020-03-23T23:00:00.000Z','2020-03-24T23:00:00.000Z','2020-03-25T23:00:00.000Z','2020-03-26T23:00:00.000Z','2020-03-27T23:00:00.000Z','2020-03-28T23:00:00.000Z','2020-03-29T22:00:00.000Z'];
   const query = new URLSearchParams(); for (const boundary of weekBoundaries) query.append('boundary', boundary);
-  const weekResponse = await admin.get(`${prefix}/statistics?${query}`); expect(weekResponse.status()).toBe(200);
+  const weekResponse = await admin.get(`${prefix}/statistics?${query}&childId=${currentChildId}`); expect(weekResponse.status()).toBe(200);
   const week = await weekResponse.json();
   expect(week.days.map(day => day.from)).toEqual(weekBoundaries.slice(0,-1));
   expect(week.days.map(day => day.diapers.total)).toEqual(expectedWeek.map(day => day.total));
@@ -789,7 +791,7 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
 
 test('statistics details in German dark theme show unknown duration and active sleep', async ({ page }, testInfo) => {
   const { token } = await (await admin.get(prefix + '/csrf')).json();
-  const { child } = await (await admin.get(prefix + '/child')).json();
+  const { children: [child] } = await (await admin.get(prefix + '/children')).json();
   const unknown = { id: '00000000-0000-4000-8000-000000000101', childId: child.id, type: 'breastfeeding', startedAt: '2020-03-28T07:00:00Z', endedAt: null, details: { side: 'unknown', durationUnknown: true }, notes: '' };
   expect((await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data: unknown })).status()).toBe(201);
   await useSession(page, admin, 'de', 'dark', 'en-US');
@@ -824,7 +826,7 @@ test('statistics details in German dark theme show unknown duration and active s
 
 test('capture unapproved visual candidates for views, forms and settings', async ({ page }, testInfo) => {
   const { token } = await (await admin.get(prefix + '/csrf')).json();
-  const { child } = await (await admin.get(prefix + '/child')).json();
+  const { children: [child] } = await (await admin.get(prefix + '/children')).json();
   const seed = [
     { type: 'breastfeeding', startedAt: '2020-03-28T07:00:00Z', endedAt: '2020-03-28T07:15:00Z', details: { side: 'left' } },
     { type: 'bottle', startedAt: '2020-03-28T08:00:00Z', endedAt: null, details: { ml: 90, milkType: 'formula' } },
@@ -962,7 +964,7 @@ test('primary capture button states preserve contrast and disabled interaction',
 
 test('polling shares caregiver changes and retains interaction state without overlapping refreshes', async ({ caregiverContexts }) => {
   const first=await caregiverContexts.first.newPage(), second=await caregiverContexts.second.newPage();
-  const {token}=await (await admin.get(prefix+'/csrf')).json(), {child}=await (await admin.get(prefix+'/child')).json();
+  const {token}=await (await admin.get(prefix+'/csrf')).json(), {children:[child]}=await (await admin.get(prefix+'/children')).json();
   for(let i=0;i<15;i++) {
     const event={id:`00000000-0000-4000-8000-${String(i+301).padStart(12,'0')}`,childId:child.id,type:'bottle',startedAt:`2020-03-28T08:${String(i).padStart(2,'0')}:00.000Z`,endedAt:null,details:{ml:50+i},notes:`Synthetic poll ${i}`};
     expect((await admin.post(prefix+'/events',{headers:{'x-baby-care-csrf':token},data:event})).status()).toBe(201);
@@ -1014,7 +1016,7 @@ test('polling shares caregiver changes and retains interaction state without ove
 });
 
 test('sleep timeline preserves recorded, derived, active and unknown visual semantics', async ({ page }) => {
-  const {token}=await (await admin.get(prefix+'/csrf')).json(), {child}=await (await admin.get(prefix+'/child')).json();
+  const {token}=await (await admin.get(prefix+'/csrf')).json(), {children:[child]}=await (await admin.get(prefix+'/children')).json();
   for(const event of [
     {id:'00000000-0000-4000-8000-000000000401',childId:child.id,type:'sleep',startedAt:'2020-03-28T07:00:00.000Z',endedAt:'2020-03-28T08:00:00.000Z',details:{},notes:''},
     {id:'00000000-0000-4000-8000-000000000402',childId:child.id,type:'sleep',startedAt:'2020-03-28T09:00:00.000Z',endedAt:null,details:{},notes:''},
@@ -1043,7 +1045,7 @@ test('a delayed pre-write refresh cannot replace a newer local write', async ({ 
     if(!held) { held=true; const stale=await route.fetch(); entered(); await gate; await route.fulfill({response:stale}); }
     else await route.continue();
   };
-  await page.route('**/api/extensions/baby-care/events/latest',hold);
+  await page.route('**/api/extensions/baby-care/events/latest?*',hold);
   try {
     await page.clock.fastForward(30000); await ready;
     const form=await capture(page,'Nutrition','Bottle');
@@ -1051,5 +1053,169 @@ test('a delayed pre-write refresh cannot replace a newer local write', async ({ 
     release();
     const card=await eventCard(page,'Synthetic newer local write'); await expect(card).toContainText('85 ml');
     await page.clock.fastForward(30000); await expect(card).toHaveCount(1); await expect(card).toContainText('85 ml');
-  } finally { release(); await page.unroute('**/api/extensions/baby-care/events/latest',hold); }
+  } finally { release(); await page.unroute('**/api/extensions/baby-care/events/latest?*',hold); }
+});
+
+test('child selection isolates active timers and history across profiles', async ({ page, browser }, testInfo) => {
+  const referenceTime = Date.now(), sleepStart = new Date(referenceTime - 3 * 3600000).toISOString(), mealStart = new Date(referenceTime - 75 * 60000).toISOString();
+  const mealDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(mealStart));
+  const captures = [];
+  async function attachShot(name, data, sourcePage) {
+    const viewport = sourcePage.viewportSize();
+    const [, locale, theme] = name.match(/-(de|en)-(dark|light)$/) ?? [];
+    if (!locale || !theme) throw new Error(`Missing screenshot locale or theme: ${name}`);
+    captures.push({ name, locale, theme, viewport, width: data.readUInt32BE(16), height: data.readUInt32BE(20), sha256: createHash('sha256').update(data).digest('hex'), data: data.toString('base64') });
+    await testInfo.attach(name, { body: data, contentType: 'image/png' });
+  }
+  const { token } = await (await admin.get(prefix + '/csrf')).json();
+  const secondName = 'Synthetic child two with a longer family name';
+  const user = await admin.post('/api/v1/auth/users', { headers: { 'x-csrf-token': adminCsrf }, data: { username: 'test-child-extra', display_name: secondName, password, family_role: 'child' } });
+  expect(user.status()).toBe(201);
+  const second = (await (await admin.get(prefix + '/members')).json()).members.find(person => person.displayName === secondName);
+  expect(second).toBeTruthy();
+  // A Yuvomi-side shared reference makes removal deactivate rather than delete the account.
+  const task = await admin.post('/api/v1/tasks', { headers: { 'x-csrf-token': adminCsrf }, data: { title: 'Synthetic linked member trace', assigned_to: second.id } });
+  expect(task.status()).toBe(201);
+  const created = await admin.post(prefix + '/children', { headers: { 'x-baby-care-csrf': token }, data: { yuvomiUserId: second.id } });
+  expect(created.status()).toBe(201);
+  const secondId = (await created.json()).child.id;
+  for (const [id, childId, notes] of [[901, currentChildId, 'first child timer'], [902, secondId, 'second child timer']]) {
+    const response = await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data: { id: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`, childId, type: 'sleep', startedAt: sleepStart, endedAt: null, details: {}, notes } });
+    expect(response.status()).toBe(201);
+  }
+  for (const [id, childId, ml] of [[903, currentChildId, 50], [904, secondId, 120]]) {
+    const response = await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data: { id: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`, childId, type: 'bottle', startedAt: mealStart, endedAt: null, details: { ml }, notes: '' } });
+    expect(response.status()).toBe(201);
+  }
+  await useSession(page, admin, 'en', 'light', null, false, Date.now());
+  const active = (target, panel, text) => target.getByRole('tabpanel', { name: panel, exact: true }).locator('.baby-care__event[data-active="true"]').filter({ hasText: text });
+  const selector = page.getByLabel('Select child'); await expect(selector).toBeVisible();
+  await selector.selectOption(String(currentChildId));
+  await expect(active(page, 'Overview', 'first child timer')).toBeVisible();
+  await expect(active(page, 'Overview', 'second child timer')).toHaveCount(0);
+  const statisticsResponse = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === prefix + '/statistics' && url.searchParams.get('childId') === String(secondId) && response.status() === 200;
+  });
+  await selector.selectOption(String(secondId));
+  const overviewData = await (await statisticsResponse).json();
+  expect(Math.abs(Date.parse(overviewData.asOf) - await page.evaluate(() => Date.now()))).toBeLessThan(10000);
+  const elapsedMinutes = Math.floor((Date.parse(overviewData.asOf) - Date.parse(mealStart)) / 60000);
+  expect(overviewData.latestMealAt).toBe(mealStart);
+  expect(elapsedMinutes).toBeGreaterThanOrEqual(75); expect(elapsedMinutes).toBeLessThan(80);
+  await expect(page.getByRole('tabpanel', { name: 'Overview', exact: true }).locator('.baby-care__metric').filter({ hasText: 'Last meal ago' })).toContainText(`1 hr ${elapsedMinutes - 60} min`);
+  await expect(active(page, 'Overview', 'second child timer')).toBeVisible();
+  await expect(active(page, 'Overview', 'second child timer')).toContainText('Elapsed: 3 hr');
+  await expect(active(page, 'Overview', 'first child timer')).toHaveCount(0);
+  await selector.focus(); await page.keyboard.press('ArrowUp');
+  await expect(selector).toHaveValue(String(currentChildId));
+  await page.keyboard.press('ArrowDown'); await expect(selector).toHaveValue(String(secondId));
+  await expect(selector).toBeFocused();
+  await expect(active(page, 'Overview', 'second child timer')).toBeVisible();
+  expect(await selector.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe('none');
+  await expect(selector).toHaveAttribute('title', secondName);
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const box = await selector.boundingBox(); expect(box.width).toBeGreaterThanOrEqual(44); expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await attachShot(`child-switch-${width}-en-light`, await page.screenshot({ animations: 'disabled' }), page);
+  }
+  await page.locator('.baby-care__actions').getByRole('button', { name: 'Bottle', exact: true }).click();
+  const dialog = page.locator('.baby-care__capture'); await expect(dialog).toContainText(second.displayName);
+  await dialog.getByLabel('Consumed volume (ml)').fill('42');
+  page.once('dialog', prompt => prompt.dismiss());
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel('Consumed volume (ml)')).toHaveValue('42');
+  page.once('dialog', prompt => prompt.accept());
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await selector.selectOption(String(currentChildId));
+  await expect(active(page, 'Overview', 'first child timer')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 900 });
+  const stats = await tab(page, 'Statistics'); await stats.getByRole('button', { name: 'Nutrition', exact: true }).click();
+  await stats.locator('.baby-care__period-picker summary').click();
+  await stats.locator('.baby-care__period-picker input[type="date"]').fill(mealDay);
+  await stats.locator('.baby-care__period-picker summary').click();
+  await expect(stats).toContainText('50 ml');
+  await attachShot('child-first-statistics-390-en-light', await page.screenshot({ animations: 'disabled' }), page);
+  await selector.selectOption(String(secondId));
+  await expect(stats).toContainText('120 ml'); await expect(stats).not.toContainText('50 ml');
+  await attachShot('child-second-statistics-390-en-light', await page.screenshot({ animations: 'disabled' }), page);
+  const germanContext = await browser.newContext({ locale: 'de-DE', timezoneId: 'Europe/Berlin' });
+  try {
+    const german = await germanContext.newPage(); await useSession(german, admin, 'de', 'dark', null, false, Date.now());
+    const picker = german.getByLabel('Kind auswählen'); await picker.selectOption(String(secondId));
+    await expect(active(german, 'Übersicht', 'second child timer')).toBeVisible();
+    for (const width of [320, 390, 768, 1280]) {
+      await german.setViewportSize({ width, height: 900 });
+      await attachShot(`child-switch-${width}-de-dark`, await german.screenshot({ animations: 'disabled' }), german);
+    }
+    await german.setViewportSize({ width: 390, height: 900 });
+    await german.locator('.baby-care__actions').getByRole('button', { name: 'Fläschchen', exact: true }).click();
+    await attachShot('child-capture-390-de-dark', await german.locator('.baby-care__capture').screenshot({ animations: 'disabled' }), german);
+    await german.locator('.baby-care__capture').getByRole('button', { name: 'Abbrechen' }).click();
+    await german.goto('/settings/modules/ext/baby-care');
+    const germanSettings = german.locator('.baby-care-settings'); await expect(germanSettings).toContainText(secondName);
+    await attachShot('child-settings-390-de-dark', await germanSettings.screenshot({ animations: 'disabled' }), german);
+  } finally { await germanContext.close(); }
+  const deactivated = await admin.delete('/api/v1/auth/users/' + second.id, { headers: { 'x-csrf-token': adminCsrf } });
+  expect(deactivated.status()).toBe(200);
+  expect((await deactivated.json()).outcome).toBe('deactivated');
+  await page.reload(); await selector.selectOption(String(secondId));
+  await expect(active(page, 'Overview', 'second child timer')).toBeVisible();
+  await expect(page.locator('.baby-care__actions').getByRole('button', { name: 'Bottle', exact: true })).toBeDisabled();
+  await page.setViewportSize({ width: 390, height: 900 });
+  await attachShot('child-inactive-390-en-light', await page.screenshot({ animations: 'disabled' }), page);
+  await page.goto('/settings/modules/ext/baby-care');
+  const settings = page.locator('.baby-care-settings'); await expect(settings).toBeVisible();
+  await expect(settings).toContainText(secondName);
+  const deleteLabel = `Remove all child data: ${secondName} (Inactive or removed)`;
+  const deleteButton = settings.getByRole('button', { name: deleteLabel, exact: true });
+  const deleteBox = await deleteButton.boundingBox(); expect(deleteBox.width).toBeGreaterThanOrEqual(44); expect(deleteBox.height).toBeGreaterThanOrEqual(44);
+  await expect(deleteButton).toHaveAttribute('title', deleteLabel);
+  await attachShot('child-settings-multiple-inactive-390-en-light', await settings.screenshot({ animations: 'disabled' }), page);
+  // A member with no Yuvomi-side shared traces is deleted, not deactivated.
+  const untraced = await admin.post('/api/v1/auth/users', { headers: { 'x-csrf-token': adminCsrf }, data: { username: 'test-child-deleted', display_name: 'Synthetic member', password, family_role: 'child' } });
+  expect(untraced.status()).toBe(201);
+  const untracedBody = await untraced.json(), untracedId = untracedBody.user?.id ?? untracedBody.data?.id ?? untracedBody.id;
+  const deletedMember = (await (await admin.get(prefix + '/members')).json()).members.find(person => person.id === untracedId);
+  expect(deletedMember).toBeTruthy();
+  const linked = await admin.post(prefix + '/children', { headers: { 'x-baby-care-csrf': token }, data: { yuvomiUserId: deletedMember.id } });
+  expect(linked.status()).toBe(201); const deletedChildId = (await linked.json()).child.id;
+  const recorded = await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data: { id: '00000000-0000-4000-8000-000000000905', childId: deletedChildId, type: 'bottle', startedAt: '2020-03-28T07:00:00Z', endedAt: null, details: { ml: 35 }, notes: 'deleted member synthetic' } });
+  expect(recorded.status()).toBe(201);
+  await page.goto('/m/baby-care'); await page.setViewportSize({ width: 320, height: 900 });
+  const duplicateOptions = page.getByLabel('Select child').locator('option').filter({ hasText: 'Synthetic member' });
+  await expect(duplicateOptions).toHaveCount(2);
+  expect(new Set(await duplicateOptions.allTextContents()).size).toBe(2);
+  await attachShot('child-duplicate-names-320-en-light', await page.screenshot({ animations: 'disabled' }), page);
+  const removed = await admin.delete('/api/v1/auth/users/' + deletedMember.id, { headers: { 'x-csrf-token': adminCsrf } });
+  expect(removed.status()).toBe(200); expect((await removed.json()).outcome).toBe('deleted');
+  const removedProfile = (await (await admin.get(prefix + '/children')).json()).children.find(item => item.id === deletedChildId);
+  expect(removedProfile.member).toBeNull(); expect(removedProfile.historicalName).toBeNull();
+  const saved = await admin.get(`${prefix}/events/latest?childId=${deletedChildId}`);
+  expect(saved.status()).toBe(200); expect((await saved.json()).events[0].notes).toBe('deleted member synthetic');
+  expect((await admin.post(prefix + '/events', { headers: { 'x-baby-care-csrf': token }, data: { id: '00000000-0000-4000-8000-000000000906', childId: deletedChildId, type: 'bottle', startedAt: '2020-03-28T08:00:00Z', endedAt: null, details: { ml: 1 }, notes: '' } })).status()).toBe(409);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto('/settings/modules/ext/baby-care'); await expect(settings).toContainText(`#${deletedChildId}`);
+  await attachShot('child-settings-removed-390-en-light', await settings.screenshot({ animations: 'disabled' }), page);
+  for (const id of [currentChildId, secondId, deletedChildId]) expect((await admin.delete(prefix + '/children', { headers: { 'x-baby-care-csrf': token }, data: { childId: id } })).status()).toBe(200);
+  await page.goto('/m/baby-care');
+  await expect(page.getByText('No child is linked yet.', { exact: false })).toBeVisible();
+  await expect(page.locator('.baby-care__capture-zone')).toBeHidden();
+  await attachShot('child-empty-390-en-light', await page.screenshot({ animations: 'disabled' }), page);
+  const one = await admin.post(prefix + '/children', { headers: { 'x-baby-care-csrf': token }, data: { yuvomiUserId: memberId } });
+  expect(one.status()).toBe(201);
+  const onlyChildId = (await one.json()).child.id;
+  await page.reload(); await expect(page.getByRole('tab', { name: 'Overview', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Select child')).toBeHidden();
+  await expect(page.getByLabel('Select child')).toHaveValue(String(onlyChildId));
+  await attachShot('child-single-390-en-light', await page.screenshot({ animations: 'disabled' }), page);
+  const contact = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+  try {
+    const html = captures.map(item => `<figure><img alt="" src="data:image/png;base64,${item.data}"><figcaption>${item.name}</figcaption></figure>`).join('');
+    await contact.setContent(`<style>body{font:14px sans-serif}main{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}figure{margin:0}img{width:100%;height:220px;object-fit:contain;object-position:top}figcaption{overflow-wrap:anywhere}</style><main>${html}</main>`);
+    await testInfo.attach('child-contact-sheet', { body: await contact.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png' });
+  } finally { await contact.close(); }
+  await testInfo.attach('child-screenshot-manifest', { body: JSON.stringify({ candidate: process.env.BABY_CARE_VISUAL_CANDIDATE ?? null, referenceTime: new Date(referenceTime).toISOString(), sleepStart, mealStart, timeBasis: 'Host clock and running Playwright browser clocks; synthetic events relative to referenceTime.', captures: captures.map(({ data, ...item }) => item), note: 'Synthetic data only; owner review pending.' }, null, 2), contentType: 'application/json' });
 });
