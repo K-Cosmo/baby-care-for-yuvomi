@@ -77,7 +77,7 @@ try {
         assert.equal(chartData[1].lines.length, 4, 'Lines must not cross the unknown food day');
       }
       if (categoryIndex === 1) {
-        const axisNumber = region.locator('.baby-care__week-comparison .baby-care__axis-number');
+        const axisNumber = region.locator('.baby-care__week-comparison .baby-care__axis-number').first();
         await expect(axisNumber).toBeVisible();
         const geometry = await axisNumber.evaluate(node => {
           const box = node.getBoundingClientRect(), axis = node.closest('.baby-care__chart-scale').getBoundingClientRect();
@@ -89,7 +89,7 @@ try {
       }
       for (const chart of await charts.all()) {
         await expect(chart.locator('.baby-care__line-axis')).toHaveCount(2);
-        const readout = chart.locator('..').locator('..').locator('..').locator('.baby-care__chart-readout');
+        const readout = chart.locator('.baby-care__chart-tooltip');
         const traceInteraction = locale === 'de' && theme === 'dark' && width === 390 && categoryIndex === 1;
         if (traceInteraction) await chart.evaluate(node => {
           node.__uxEvents = [];
@@ -104,7 +104,7 @@ try {
           const sample = await chart.evaluate((node, stage) => {
             const graph = node.parentElement, rect = item => { const r = item.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
             const points = [...node.parentElement.querySelectorAll('.baby-care__line-point')];
-            return { stage, graph: { ...rect(graph), scrollLeft: graph.scrollLeft, scrollWidth: graph.scrollWidth, clientWidth: graph.clientWidth }, chart: rect(node), active: document.activeElement?.getAttribute('aria-label') ?? null, readout: node.closest('.baby-care__week-comparison')?.querySelector('.baby-care__chart-readout')?.textContent ?? null,
+            return { stage, graph: { ...rect(graph), scrollLeft: graph.scrollLeft, scrollWidth: graph.scrollWidth, clientWidth: graph.clientWidth }, chart: rect(node), active: document.activeElement?.getAttribute('aria-label') ?? null, readout: node.closest('.baby-care__week-comparison')?.querySelector('.baby-care__chart-tooltip')?.textContent ?? null,
               points: points.map(point => { const box = rect(point), hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2); return { label: point.getAttribute('aria-label'), ...box, centerHit: hit?.closest?.('.baby-care__line-point')?.getAttribute('aria-label') ?? hit?.tagName ?? null }; }), events: node.__uxEvents.slice(-30) };
           }, stage);
           checks.push({ interaction: sample });
@@ -118,9 +118,10 @@ try {
           if (index === 0) await record('after focus');
           await page.keyboard.press('Enter'); if (index === 0) await record('after Enter');
           await expect(readout, `${category}: keyboard Enter must select ${label}`).toHaveText(label);
-          await point.hover(); if (index === 0) await record('after hover');
+          const box = await chart.boundingBox(), day = Number(await point.getAttribute('data-day-index'));
+          await page.mouse.move(box.x + box.width * (50 + 100 * day) / 700, box.y + box.height / 2); if (index === 0) await record('after hover');
           await expect(readout, `${category}: hover must select ${label}`).toHaveText(label);
-          await point.tap(); if (index === 0) await record('after tap');
+          await page.touchscreen.tap(box.x + box.width * (50 + 100 * day) / 700, box.y + box.height / 2); if (index === 0) await record('after tap');
           await expect(readout, `${category}: tap must select ${label}`).toHaveText(label);
         }
         const graph = chart.locator('..');

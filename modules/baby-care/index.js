@@ -1,6 +1,6 @@
 import { getFormatLocale, getLocale, t } from '/i18n.js';
 import { localInput, localDay, fromLocal, boundaries, sameLocal, periodBoundaries, formatDuration, timelineTicks, hasOffsetTransition } from './time.js';
-import { orderedEvents, lineSegments, formatFoodAmount } from './summary.js';
+import { orderedEvents, lineSegments, formatFoodAmount, chartScale } from './summary.js';
 
 const prefix = '/api/extensions/baby-care';
 const label = key => t('extensions.baby-care.' + key);
@@ -17,7 +17,10 @@ export async function render(container, { signal } = {}) {
   toolbar.append(el('h1', label('title'), { className: 'page-toolbar__title' }));
   const childSelector = el('select', null, { className: 'form-input baby-care__profile-select' });
   childSelector.setAttribute('aria-label', label('selectChild')); childSelector.hidden = true;
-  toolbar.append(childSelector);
+  const childControl = el('label', null, { className: 'baby-care__profile-control', hidden: true });
+  const childCaption = el('span', label('selectChild'), { className: 'baby-care__profile-caption' });
+  const childChevron = el('span', '⌄', { className: 'baby-care__profile-chevron' }); childChevron.setAttribute('aria-hidden', 'true');
+  childControl.append(childCaption, childSelector, childChevron); toolbar.append(childControl);
   const body = el('div', null, { className: 'app-page__body baby-care' });
   const status = el('p', label('loading'), { className: 'baby-care__status' }); status.setAttribute('role', 'status');
   const retry = el('button', label('retry'), { type: 'button', hidden: true });
@@ -263,6 +266,9 @@ export async function render(container, { signal } = {}) {
   const previous = el('button', '‹', { type: 'button', title: label('previousPeriod') }), nextPeriod = el('button', '›', { type: 'button', title: label('nextPeriod') });
   previous.setAttribute('aria-label', label('previousPeriod')); nextPeriod.setAttribute('aria-label', label('nextPeriod'));
   const periodLabel = el('strong', null, { className: 'baby-care__period-label' });
+  const periodFull = el('span', null, { className: 'baby-care__period-full' });
+  const periodCompact = el('span', null, { className: 'baby-care__period-compact' });
+  periodLabel.append(periodFull, periodCompact);
   const dateInput = el('input', null, { type: 'date', value: statisticsDate, max: localDay(new Date()) });
   const statisticsDateLabel = el('label', label('statisticsDate')); statisticsDateLabel.append(dateInput);
   const datePicker = el('details', null, { className: 'baby-care__period-picker' });
@@ -270,7 +276,9 @@ export async function render(container, { signal } = {}) {
   pickerSummary.append(calendarIcon, periodLabel); pickerSummary.setAttribute('title', label('statisticsDate')); datePicker.append(pickerSummary, statisticsDateLabel);
   const modeControls = el('div', null, { className: 'baby-care__period-mode' }); modeControls.append(dayButton, weekButton);
   const periodControls = el('div', null, { className: 'baby-care__period-navigation' }); periodControls.append(previous, datePicker, nextPeriod);
-  controls.append(modeControls, periodControls);
+  const currentPeriodButton = el('button', null, { type: 'button', className: 'btn btn--secondary baby-care__period-current' });
+  currentPeriodButton.addEventListener('click', () => { statisticsDate = localDay(new Date()); loadStatistics(); }, { signal });
+  controls.append(modeControls, periodControls, currentPeriodButton);
   const statisticsCategories = el('div', null, { className: 'baby-care__statistics-controls' });
   panels.statistics.append(controls, statisticsCategories);
   const changePeriod = amount => {
@@ -338,7 +346,8 @@ export async function render(container, { signal } = {}) {
         if (view === 'nutrition' && title === label('weeklyFood') && day.complementaryFood.unknownAmount) return null;
         return rows[index].reduce((sum, value) => sum + value, 0);
       });
-      const maximum = Math.max(0, ...values.filter(value => value !== null));
+      const scale = chartScale(values, { integer: view === 'diapers', hours: view === 'sleep' });
+      const maximum = scale.maximum;
       const chart = el('div', null, { className: 'baby-care__line-chart' });
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('viewBox', '0 0 700 180'); svg.setAttribute('preserveAspectRatio', 'none'); svg.setAttribute('aria-hidden', 'true');
@@ -348,10 +357,10 @@ export async function render(container, { signal } = {}) {
         for (const [key, value] of Object.entries(coordinates)) axisLine.setAttribute(key, value);
         svg.append(axisLine);
       }
-      for (const tick of [60, 90, 120]) {
+      for (const tick of scale.ticks.slice(1)) {
         const guide = document.createElementNS('http://www.w3.org/2000/svg', 'line');
         guide.setAttribute('class', 'baby-care__line-guide');
-        for (const [key, value] of Object.entries({ x1: 25, y1: tick, x2: 675, y2: tick })) guide.setAttribute(key, value);
+        for (const [key, value] of Object.entries({ x1: 25, y1: y(tick), x2: 675, y2: y(tick) })) guide.setAttribute(key, value);
         svg.append(guide);
       }
       for (const [from, to] of lineSegments(values)) {
@@ -362,42 +371,48 @@ export async function render(container, { signal } = {}) {
         }
       }
       chart.append(svg);
-      const targets = el('div', null, { className: 'baby-care__line-targets' });
-      const readout = el('p', label('selectPoint'), { className: 'baby-care__chart-readout' }); readout.setAttribute('aria-live', 'polite');
+      const tooltip = el('div', null, { className: 'baby-care__chart-tooltip', hidden: true });
+      tooltip.setAttribute('role', 'tooltip'); chart.append(tooltip);
+      const cursor = el('span', null, { className: 'baby-care__line-cursor', hidden: true }); cursor.setAttribute('aria-hidden', 'true'); chart.append(cursor);
       const dateFormat = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium' });
       const weekdayFull = new Intl.DateTimeFormat(getLocale(), { weekday: 'long' });
       const fullDate = day => `${weekdayFull.format(new Date(day.from))}, ${dateFormat.format(new Date(day.from))}`;
       const selectDay = index => {
-        const day = result.days[index];
-        const description = values[index] !== null ? describe(day, index) : localDay(new Date(day.from)) > today ? label('futureDay') : count(day) ? label('foodAmountUnknown') : label('notRecorded');
-        readout.textContent = `${fullDate(day)}: ${description}`;
-        for (const button of targets.querySelectorAll('button')) button.setAttribute('aria-pressed', String(Number(button.getAttribute('data-day-index')) === index));
+        if (values[index] === null) return;
+        tooltip.textContent = `${fullDate(result.days[index])}: ${describe(result.days[index], index)}`;
+        tooltip.hidden = false; cursor.hidden = false;
+        if (typeof chart.getBoundingClientRect === 'function') {
+          const box = chart.getBoundingClientRect(), left = box.width * x(index) / 700, top = box.height * y(values[index]) / 180;
+          tooltip.setAttribute('style', `left:clamp(0px, ${Math.max(0, left - tooltip.offsetWidth / 2)}px, max(0px, calc(100% - min(100%, 12rem))));top:${Math.max(0, Math.min(box.height - tooltip.offsetHeight, top - tooltip.offsetHeight - 4))}px`);
+        }
+        cursor.setAttribute('style', `left:${x(index) / 7}%`);
+        for (const point of chart.querySelectorAll('button')) point.setAttribute('aria-pressed', String(Number(point.getAttribute('data-day-index')) === index));
+        for (const marker of chart.querySelectorAll('.baby-care__line-marker')) marker.setAttribute('data-selected', String(Number(marker.getAttribute('data-day-index')) === index));
       };
+      const hideTooltip = () => { tooltip.hidden = true; cursor.hidden = true; for (const point of chart.querySelectorAll('button')) point.setAttribute('aria-pressed', 'false'); for (const marker of chart.querySelectorAll('.baby-care__line-marker')) marker.setAttribute('data-selected', 'false'); };
       const selectAtPointer = event => {
         const bounds = chart.getBoundingClientRect();
         if (!bounds.width) return;
         const index = Math.max(0, Math.min(6, Math.round(((event.clientX - bounds.left) / bounds.width * 700 - 50) / 100)));
-        selectDay(index);
+        if (values[index] === null) hideTooltip(); else selectDay(index);
       };
-      chart.addEventListener('pointermove', event => { if (event.pointerType !== 'touch' && (event.movementX || event.movementY)) selectAtPointer(event); }, { signal });
-      chart.addEventListener('click', selectAtPointer, { signal });
+      chart.addEventListener('pointermove', event => { if (event.pointerType === 'mouse' && (event.movementX || event.movementY)) selectAtPointer(event); }, { signal });
+      chart.addEventListener('pointerleave', hideTooltip, { signal });
+      chart.addEventListener('click', event => { if (event.detail) selectAtPointer(event); }, { signal });
       for (const [index, day] of result.days.entries()) {
         if (values[index] === null) continue;
         const text = `${fullDate(day)}: ${describe(day, index)}`;
         const marker = el('span', null, { className: 'baby-care__line-marker' });
-        marker.setAttribute('aria-hidden', 'true'); marker.setAttribute('data-day-index', String(index)); marker.setAttribute('style', `left:${x(index) / 7}%;top:${y(values[index]) / 1.8}%`); chart.append(marker);
-        const dayName = new Intl.DateTimeFormat(getLocale(), { weekday: 'short' }).format(new Date(day.from));
-        const point = el('button', dayName, { type: 'button', className: 'baby-care__line-point', title: text });
+        marker.setAttribute('aria-hidden', 'true'); marker.setAttribute('data-day-index', String(index));
+        marker.setAttribute('style', `left:${x(index) / 7}%;top:${y(values[index]) / 1.8}%`); chart.append(marker);
+        const point = el('button', null, { type: 'button', className: 'baby-care__line-point', title: text });
         point.setAttribute('aria-label', text); point.setAttribute('data-day-index', String(index));
         point.setAttribute('aria-pressed', 'false');
-        const select = () => selectDay(index);
-        point.addEventListener('focus', select, { signal });
-        point.addEventListener('click', select, { signal });
-        // Scrolling can synthesize mouseenter under a stationary pointer after keyboard focus.
-        point.addEventListener('pointermove', event => {
-          if (event.pointerType !== 'touch' && (event.movementX || event.movementY)) select();
-        }, { signal });
-        targets.append(point);
+        point.setAttribute('style', `left:clamp(1.375rem, ${x(index) / 7}%, calc(100% - 1.375rem));top:clamp(1.375rem, ${y(values[index]) / 1.8}%, calc(100% - 1.375rem))`);
+        point.addEventListener('focus', () => selectDay(index), { signal });
+        point.addEventListener('blur', hideTooltip, { signal });
+        point.addEventListener('click', event => { if (!event.detail) selectDay(index); }, { signal });
+        chart.append(point);
       }
       const labels = el('div', null, { className: 'baby-care__line-labels' });
       const german = getLocale().toLowerCase().startsWith('de');
@@ -415,22 +430,11 @@ export async function render(container, { signal } = {}) {
         labels.append(labelNode);
       }
       const axis = el('div', null, { className: 'baby-care__chart-scale' });
-      const maxIndex = values.indexOf(maximum);
-      const maxLabel = el('span');
-      if (view === 'sleep') {
-        const rounded = Number(maximum.toPrecision(3));
-        const formatted = new Intl.NumberFormat(getLocale(), { maximumSignificantDigits: 3 }).format(maximum);
-        maxLabel.append(el('span', `${rounded === maximum ? '' : '≈ '}${formatted}`, { className: 'baby-care__axis-number' }), document.createTextNode(` ${unit}`));
-      } else maxLabel.textContent = maximum > 0 && valueText ? valueText(result.days[maxIndex], maxIndex) : `${formatNumber(maximum)} ${unit}`;
-      axis.append(maxLabel);
-      if (maximum > 0) {
-        const middle = maximum / 2, formatted = new Intl.NumberFormat(getLocale(), { maximumSignificantDigits: 3 }).format(middle);
-        axis.append(el('span', `${Number(middle.toPrecision(3)) === middle ? '' : '≈ '}${formatted} ${unit}`));
-      }
-      axis.append(el('span', `0 ${unit}`));
-      const graph = el('div', null, { className: 'baby-care__line-graph', tabIndex: 0 }); graph.setAttribute('role', 'region'); graph.setAttribute('aria-label', title); graph.append(chart, labels, targets);
+      const axisFormat = new Intl.NumberFormat(getLocale(), { maximumSignificantDigits: 12, notation: maximum < 0.000001 || maximum >= 10000 ? 'scientific' : 'standard' });
+      for (const tick of [...scale.ticks].reverse()) axis.append(el('span', axisFormat.format(tick), { className: 'baby-care__axis-number' }));
+      const graph = el('div', null, { className: 'baby-care__line-graph' }); graph.setAttribute('role', 'region'); graph.setAttribute('aria-label', title); graph.append(chart, labels);
       const plot = el('div', null, { className: `baby-care__chart-plot baby-care__chart-plot--${kinds[0]}` }); plot.append(axis, graph);
-      region.append(plot, readout);
+      region.append(plot);
       const list = el('ul');
       for (const [index, day] of result.days.entries()) {
         const future = localDay(new Date(day.from)) > today;
@@ -456,7 +460,7 @@ export async function render(container, { signal } = {}) {
       summary.append(cards);
       const sideTotal = totals('breastfeeding', 'count');
       if (sideTotal) {
-        const sides = el('section', null, { className: 'baby-care__side-counts' }); sides.append(el('h3', label('side')));
+        const sides = el('section', null, { className: 'baby-care__side-counts' }); sides.append(el('h3', label('breastSide')));
         const counts = ['left', 'right', 'both', 'unknown'].map(side => result.days.reduce((sum, day) => sum + day.breastfeeding.sides[side], 0));
         let angle = 0; const segments = counts.map((count, index) => { const start = angle; angle += 100 * count / sideTotal; return `var(--bc-side-${index}) ${start}% ${angle}%`; });
         const ring = el('div', null, { className: 'baby-care__side-ring' }); ring.setAttribute('style', `background:conic-gradient(${segments.join(',')})`); ring.setAttribute('role', 'img'); ring.setAttribute('aria-label', `${label('total')}: ${formatNumber(sideTotal)}`); ring.append(el('strong', formatNumber(sideTotal), { className: 'baby-care__side-total' })); sides.append(ring);
@@ -534,8 +538,14 @@ export async function render(container, { signal } = {}) {
     weekButton.setAttribute('aria-pressed', String(statisticsMode === 'week'));
     const period = statisticsBoundaries(), currentPeriod = periodBoundaries(today, statisticsMode);
     nextPeriod.disabled = period[0] >= currentPeriod[0];
+    currentPeriodButton.textContent = label(statisticsMode === 'week' ? 'thisWeek' : 'goToday');
+    currentPeriodButton.disabled = nextPeriod.disabled;
     const formatter = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium' });
-    periodLabel.textContent = statisticsMode === 'week' ? `${formatter.format(new Date(period[0]))} – ${formatter.format(new Date(Date.parse(period.at(-1)) - 1))}` : formatter.format(new Date(period[0]));
+    const start = new Date(period[0]), end = new Date(Date.parse(period.at(-1)) - 1);
+    const fullPeriod = statisticsMode === 'week' ? `${formatter.format(start)} – ${formatter.format(end)}` : formatter.format(start);
+    periodFull.textContent = fullPeriod;
+    periodCompact.textContent = statisticsMode === 'week' ? new Intl.DateTimeFormat(getLocale(), { year: 'numeric', month: 'short', day: 'numeric' }).formatRange(start, end) : fullPeriod;
+    pickerSummary.setAttribute('aria-label', `${label('statisticsDate')}: ${fullPeriod}`);
     try {
       const boundariesForRequest = compact || view === 'overview' ? boundaries(localDay(new Date())) : statisticsBoundaries();
       const selection = JSON.stringify([view, compact, boundariesForRequest]);
@@ -696,7 +706,7 @@ export async function render(container, { signal } = {}) {
       const options = children.map(item => ({ id: item.id, name: item.member ? `${item.member.displayName}${names.filter(name => name === item.member.displayName).length > 1 ? ` #${item.id}` : ''}` : `${item.historicalName ?? label('inactiveChild')} #${item.id} (${label('inactiveProfile')})` }));
       const optionsKey = JSON.stringify(options);
       if (childSelector.dataset.optionsKey !== optionsKey) { childSelector.replaceChildren(...options.map(item => el('option', item.name, { value: String(item.id) }))); childSelector.dataset.optionsKey = optionsKey; }
-      childSelector.hidden = children.length < 2; childSelector.value = child ? String(child.id) : '';
+      childSelector.hidden = children.length < 2; childControl.hidden = children.length < 2; childSelector.value = child ? String(child.id) : '';
       childSelector.title = options.find(item => item.id === child?.id)?.name ?? '';
       noChild.hidden = !!child; nav.hidden = !child; quickRegion.hidden = !child;
       if (!child) noChild.textContent = label(admin && access === 'write' ? 'noChild' : 'noChildRead');

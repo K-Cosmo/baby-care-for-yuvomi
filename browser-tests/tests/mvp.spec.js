@@ -91,17 +91,15 @@ async function assertWeekGeometry(chart) {
   const targets = await chart.locator('..').locator('.baby-care__line-point').evaluateAll(nodes => nodes.map(node => {
     const box = node.getBoundingClientRect(); return { left: box.left, right: box.right, top: box.top, bottom: box.bottom };
   }));
-  for (let index = 1; index < targets.length; index++) {
-    const a = targets[index - 1], b = targets[index];
-    expect(Math.min(a.right, b.right) - Math.max(a.left, b.left) <= 1 || Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) <= 1).toBe(true);
-  }
+  // At narrow widths hit areas can overlap; the graph resolves pointer position to the closest day.
+  for (const target of targets) { expect(target.right - target.left).toBeGreaterThanOrEqual(44); expect(target.bottom - target.top).toBeGreaterThanOrEqual(44); }
   for (const point of await chart.locator('..').locator('.baby-care__line-point').all()) {
     await expect(point).toHaveAttribute('aria-label', /.+/);
     const box = await point.boundingBox(); expect(box.width).toBeGreaterThanOrEqual(44); expect(box.height).toBeGreaterThanOrEqual(44);
   }
 }
 async function assertStatisticsReachable(page, region, width) {
-  const parts = region.locator('h3, .baby-care__metric, .baby-care__side-ring, .baby-care__side-counts li, .baby-care__timeline, .baby-care__timeline-axis, .baby-care__legend > span, .baby-care__line-chart, .baby-care__chart-scale, .baby-care__line-labels, .baby-care__chart-readout, p, summary, button');
+  const parts = region.locator('h3, .baby-care__metric, .baby-care__side-ring, .baby-care__side-counts li, .baby-care__timeline, .baby-care__timeline-axis, .baby-care__legend > span, .baby-care__line-chart, .baby-care__chart-scale, .baby-care__line-labels, p, summary, button:not(.baby-care__line-point)');
   async function check(part) {
     if (!await part.isVisible()) return;
     await part.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
@@ -186,8 +184,16 @@ test('login, module navigation and all six tabs', async ({ page }) => {
   await page.locator('#password').fill(password);
   await page.locator('#auth-form').getByRole('button', { name: /sign in|log in/i }).click();
   await expect(page).not.toHaveURL(/\/login/);
+  // The fresh Yuvomi account has an onboarding dialog; complete it before leaving its dashboard.
+  const onboarding = page.locator('.onboarding-overlay[role="dialog"]');
+  await expect(onboarding).toBeVisible();
+  await expect(page.locator('.nav-sidebar')).toHaveAttribute('inert', '');
+  await onboarding.getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect(onboarding).toBeHidden();
+  await expect(page.locator('#main-content .page-transition')).not.toHaveAttribute('inert');
   await page.locator('.nav-sidebar').getByRole('link', { name: 'Baby Care', exact: true }).click();
   await expect(page).toHaveURL(/\/m\/baby-care$/);
+  await expect(page.locator('#main-content .page-transition')).not.toHaveAttribute('inert');
   for (const name of ['Overview', 'Nutrition', 'Sleep', 'Diapers', historyTabName, 'Statistics']) {
     const panel = await tab(page, name); await expect(panel).toBeVisible();
   }
@@ -677,6 +683,24 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
   await expect(nutritionStats.locator('.baby-care__line-chart svg').first()).toHaveAttribute('aria-hidden', 'true');
   const bottleHeights = await nutritionStats.locator('.baby-care__line-chart').first().locator('.baby-care__line-marker').evaluateAll(nodes => nodes.map(node => parseFloat(node.style.top)));
   expect(new Set(bottleHeights).size).toBeGreaterThan(3);
+  const graph = nutritionStats.locator('.baby-care__line-chart').first();
+  await expect(graph.locator('.baby-care__line-point')).not.toHaveCount(0);
+  await expect(nutritionStats.locator('.baby-care__line-targets, .baby-care__chart-readout')).toHaveCount(0);
+  for (const point of [graph.locator('.baby-care__line-point').first(), graph.locator('.baby-care__line-point').last()]) {
+    await point.focus(); await expect(point).toBeFocused();
+    const text = await point.getAttribute('aria-label');
+    await expect(graph.locator('.baby-care__chart-tooltip')).toHaveText(text);
+    await page.keyboard.press('Enter'); await expect(graph.locator('.baby-care__chart-tooltip')).toHaveText(text);
+    const before = await graph.boundingBox();
+    const bounds = await graph.locator('.baby-care__chart-tooltip').boundingBox();
+    expect(bounds.x).toBeGreaterThanOrEqual(before.x - 1); expect(bounds.x + bounds.width).toBeLessThanOrEqual(before.x + before.width + 1);
+    expect(bounds.y).toBeGreaterThanOrEqual(before.y - 1); expect(bounds.y + bounds.height).toBeLessThanOrEqual(before.y + before.height + 1);
+    const index = Number(await point.getAttribute('data-day-index'));
+    await page.mouse.move(before.x + before.width * (50 + 100 * index) / 700, before.y + before.height / 2);
+    await expect(graph.locator('.baby-care__chart-tooltip')).toHaveText(text);
+    const after = await graph.boundingBox(); expect(after.width).toBe(before.width); expect(after.height).toBe(before.height);
+  }
+  await page.mouse.move(0, 0); await expect(graph.locator('.baby-care__chart-tooltip')).toBeHidden();
   const diapers = await statisticsPanel(page, 'Diapers');
   await expect(diapers.locator('.baby-care__statistics')).toContainText('Total: 9');
   await expect(diapers.locator('.baby-care__statistics')).toContainText('Both: 2');
@@ -701,12 +725,12 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
   await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByRole('button', { name: 'Day', exact: true }).click();
   await page.clock.setFixedTime(new Date('2020-03-30T12:00:00Z'));
   await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).locator('.baby-care__period-picker summary').click();
-  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByLabel('Statistics date').fill('2020-03-29');
+  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByLabel('Statistics date', { exact: true }).fill('2020-03-29');
   const dstAxis = sleep.locator('.baby-care__timeline-axis');
   await expect(dstAxis).toContainText('GMT+1');
   await expect(dstAxis).toContainText('GMT+2');
   for (const width of [320, 390]) { await page.setViewportSize({ width, height: 900 }); await assertTimelineGeometry(dstAxis, false); }
-  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByLabel('Statistics date').fill('2020-03-28');
+  await page.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByLabel('Statistics date', { exact: true }).fill('2020-03-28');
   await expect(sleep.locator('.baby-care__statistics-day li').filter({ hasText: 'Derived wake interval' }).first()).toHaveCount(1);
   await expect(sleep.locator('.baby-care__timeline-axis')).not.toContainText('GMT');
   await page.clock.setFixedTime(new Date('2020-03-28T12:00:00Z'));
@@ -817,7 +841,7 @@ test('statistics details in German dark theme show unknown duration and active s
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   }, active.startedAt);
   await page.getByRole('tabpanel', { name: 'Statistik', exact: true }).locator('.baby-care__period-picker summary').click();
-  await page.getByRole('tabpanel', { name: 'Statistik', exact: true }).getByLabel('Datum für Statistik').fill(activeDay);
+  await page.getByRole('tabpanel', { name: 'Statistik', exact: true }).getByLabel('Datum für Statistik', { exact: true }).fill(activeDay);
   await expect(stats).toContainText('Schlaf läuft');
   await expect(stats.locator('.baby-care__timeline-ongoing')).toBeVisible();
   await stats.scrollIntoViewIfNeeded();
@@ -1006,6 +1030,16 @@ test('polling shares caregiver changes and retains interaction state without ove
   await expect(history.getByLabel('Category')).toHaveValue('bottle');
   expect(await second.locator('#main-content').evaluate(node=>node.scrollTop)).toBe(draftScroll);
   second.once('dialog',dialog=>dialog.accept()); await draft.getByRole('button',{name:'Cancel',exact:true}).click();
+  const nutrition = await statisticsPanel(second, 'Nutrition');
+  await second.getByRole('tabpanel', { name: 'Statistics', exact: true }).getByRole('button', { name: 'Week', exact: true }).click();
+  const chartPoint = nutrition.locator('.baby-care__line-point').first(); await expect(chartPoint).toBeVisible();
+  await chartPoint.focus(); await chartPoint.evaluate(node => { window.__uxChartPoint = node; });
+  const pointText = await chartPoint.getAttribute('aria-label');
+  const refreshed = second.waitForResponse(response => response.url().includes('/statistics?') && response.status() === 200);
+  await second.clock.fastForward(30000); await refreshed;
+  await expect(chartPoint).toBeFocused();
+  expect(await chartPoint.evaluate(node => node === window.__uxChartPoint)).toBe(true);
+  await expect(nutrition.locator('.baby-care__chart-tooltip').first()).toHaveText(pointText);
   await second.evaluate(()=>{window.__uxTeardownSentinel=true;});
   await second.locator('.nav-sidebar').getByRole('link',{name:'Overview',exact:true}).click();
   await expect(second.locator('.baby-care')).toHaveCount(0);
@@ -1137,9 +1171,14 @@ test('child selection isolates active timers and history across profiles', async
   await stats.locator('.baby-care__period-picker input[type="date"]').fill(mealDay);
   await stats.locator('.baby-care__period-picker summary').click();
   await expect(stats).toContainText('50 ml');
+  await stats.getByRole('button', { name: 'Week', exact: true }).click();
+  const childPoint = stats.locator('.baby-care__line-chart').first().locator('.baby-care__line-point').first();
+  await expect(childPoint).toBeVisible(); await childPoint.focus();
+  await expect(stats.locator('.baby-care__chart-tooltip').first()).toContainText('50 ml');
   await attachShot('child-first-statistics-390-en-light', await page.screenshot({ animations: 'disabled' }), page);
   await selector.selectOption(String(secondId));
   await expect(stats).toContainText('120 ml'); await expect(stats).not.toContainText('50 ml');
+  await expect(stats.locator('.baby-care__chart-tooltip').first()).toBeHidden();
   await attachShot('child-second-statistics-390-en-light', await page.screenshot({ animations: 'disabled' }), page);
   const germanContext = await browser.newContext({ locale: 'de-DE', timezoneId: 'Europe/Berlin' });
   try {

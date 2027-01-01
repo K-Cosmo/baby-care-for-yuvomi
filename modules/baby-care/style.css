@@ -152,7 +152,7 @@
 .baby-care__statistics details summary { min-height: var(--bc-control); cursor: pointer; }
 .baby-care__period-label { min-width: 0; overflow-wrap: anywhere; }
 .baby-care__chart-plot { display: grid; grid-template-columns: minmax(0, 3.5rem) minmax(0, 1fr); gap: var(--bc-space-1); }
-.baby-care__chart-scale { display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; height: 11rem; padding-block: 1.65rem; overflow-wrap: anywhere; }
+.baby-care__chart-scale { display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; height: 11rem; padding-block: calc(11rem / 6 - .75em); overflow-wrap: anywhere; }
 .baby-care__axis-number { white-space: nowrap; }
 .baby-care__side-counts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--bc-space-3); align-items: center; }
 .baby-care__side-counts h3 { grid-column: 1 / -1; }
@@ -185,7 +185,7 @@
 .baby-care__side-legend--3::marker { color: var(--bc-side-3); }
 .baby-care__line-chart .baby-care__line-axis { stroke: var(--color-text-secondary); stroke-width: 1; }
 
-/* The plot fits the available width; separate controls retain 44px targets. */
+/* The graph keeps accessible hit areas within its drawing surface. */
 .baby-care__line-graph { container-type: inline-size; min-width: 0; overflow: visible; }
 .baby-care__line-chart { position: relative; height: 11rem; }
 .baby-care__line-chart svg { width: 100%; height: 100%; }
@@ -199,11 +199,13 @@
 .baby-care__line-chart svg { overflow: hidden; }
 .baby-care__line-chart .baby-care__line-guide { stroke: var(--color-border-subtle); stroke-width: 1; }
 .baby-care__line-marker { position: absolute; width: .75rem; height: .75rem; box-sizing: border-box; transform: translate(-50%, -50%); border: 2px solid var(--color-text-primary); border-radius: 50%; background: var(--bc-line); pointer-events: none; }
+.baby-care__line-marker[data-selected="true"] { transform: translate(-50%, -50%) scale(1.4); }
 .baby-care__line-labels { gap: 0; }
-.baby-care__line-targets { display: grid; grid-template-columns: repeat(auto-fit, minmax(2.75rem, 1fr)); gap: var(--bc-space-1); margin-top: var(--bc-space-2); }
-.baby-care .baby-care__line-targets .baby-care__line-point { position: static; transform: none; width: auto; min-width: 2.75rem; min-height: 2.75rem; height: auto; padding: var(--bc-space-1); border: 1px solid var(--color-border-control); background: var(--color-surface); }
-.baby-care .baby-care__line-targets .baby-care__line-point[aria-pressed="true"] { background: var(--color-fill-well); border-color: var(--color-text-secondary); font-weight: var(--font-weight-semibold, 600); }
-.baby-care__line-targets .baby-care__line-point::after { display: none; }
+.baby-care .baby-care__line-chart .baby-care__line-point { position: absolute; transform: translate(-50%, -50%); width: 2.75rem; min-width: 2.75rem; height: 2.75rem; min-height: 2.75rem; padding: 0; border: 0; border-radius: 50%; background: transparent; }
+.baby-care__line-point:focus-visible { outline: 2px solid var(--color-text-primary); outline-offset: -2px; }
+.baby-care__line-cursor { position: absolute; top: 16.6667%; bottom: 16.6667%; width: 1px; background: var(--color-text-secondary); pointer-events: none; }
+.baby-care__chart-tooltip { position: absolute; top: 0; z-index: 3; box-sizing: border-box; width: min(100%, 12rem); max-height: 100%; overflow: auto; padding: var(--bc-space-1) var(--bc-space-2); border: 1px solid var(--color-border-control); border-radius: var(--radius-sm, .625rem); background: var(--color-surface); color: var(--color-text-primary); font-size: var(--text-sm, .875rem); overflow-wrap: anywhere; pointer-events: none; }
+.baby-care__line-cursor[hidden], .baby-care__chart-tooltip[hidden] { display: none; }
 .baby-care__side-ring { display: grid; place-items: center; }
 .baby-care__side-total { position: relative; z-index: 1; color: var(--color-text-primary); font-size: var(--text-xl, 1.25rem); }
 .baby-care__side-counts ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--bc-space-1); }
@@ -237,3 +239,24 @@
 .baby-care-settings__delete :is(svg, i) { width: 1rem; height: 1rem; }
 .baby-care-settings__member { display: grid; width: 100%; min-width: 0; gap: var(--bc-space-2); }
 .baby-care-settings__member select { box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; min-height: var(--bc-control); font: inherit; }
+
+.baby-care__profile-control { position: relative; display: grid; min-width: 0; max-width: 100%; gap: var(--space-1, .25rem); color: var(--color-text-secondary); font-size: var(--text-sm, .875rem); }
+.baby-care__profile-control[hidden] { display: none; }
+.baby-care__profile-control .baby-care__profile-select { appearance: none; box-sizing: border-box; min-height: 2.75rem; min-width: 0; max-width: 100%; padding-inline-end: var(--space-8, 2rem); font: inherit; font-size: var(--text-base, 1rem); color: var(--color-text-primary); }
+.baby-care__profile-chevron { position: absolute; right: var(--space-3, .75rem); bottom: .55rem; pointer-events: none; color: var(--color-text-primary); font-size: var(--text-lg, 1.125rem); }
+.baby-care__period-mode { gap: 0; }
+.baby-care__period-mode button:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
+.baby-care__period-mode button:last-child { border-start-start-radius: 0; border-end-start-radius: 0; }
+.baby-care__period-navigation { gap: 0; }
+.baby-care__period-picker summary { box-sizing: border-box; min-height: var(--bc-control); padding: var(--bc-space-2); border: 1px solid var(--color-border-control); border-radius: var(--radius-sm, .625rem); background: var(--color-surface); }
+
+/* Keep both period arrows alongside the date at narrow content widths. */
+.baby-care__period-compact { display: none; }
+@media (max-width: 40rem) {
+  .baby-care__period-navigation { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem; align-items: start; width: 100%; min-width: 0; }
+  .baby-care__period-navigation > button { box-sizing: border-box; width: 2.75rem; min-width: 2.75rem; min-height: 2.75rem; padding: 0; }
+  .baby-care__period-picker { min-width: 0; }
+  .baby-care__period-picker summary { display: flex; width: 100%; }
+  .baby-care__period-full { display: none; }
+  .baby-care__period-compact { display: inline; }
+}

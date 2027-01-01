@@ -151,5 +151,8 @@
   "confirmRemoveProfile": "Dieses Profil und alle zugehörigen Pflegeereignisse dauerhaft löschen? Sicherungen können weiterhin Daten enthalten.",
   "inactiveProfile": "Inaktiv oder entfernt",
   "memberUnavailable": "Familienmitglieder sind vorübergehend nicht verfügbar.",
-  "noChildRead": "Noch kein Kind verknüpft."
+  "noChildRead": "Noch kein Kind verknüpft.",
+  "breastSide": "Brustseite",
+  "goToday": "Heute",
+  "thisWeek": "Diese Woche"
 }
