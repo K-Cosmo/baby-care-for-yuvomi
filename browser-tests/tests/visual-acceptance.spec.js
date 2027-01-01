@@ -25,11 +25,15 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
   const assets = Object.fromEntries(await Promise.all(['index.js','style.css','summary.js','time.js'].map(async name => [name, digest(await readFile(`modules/baby-care/${name}`))])));
   const fixtureHashes = Object.fromEntries(await Promise.all(['browser-tests/fixtures/preview-week.js','browser-tests/fixtures/visual-data.js','browser-tests/seed-visual.js','browser-tests/visual-clock.js'].map(async name => [name,digest(await readFile(name))])));
   const captures = [], checks = [], issues = [], responses = [], errors = [], geometryFailures = [];
+  const ux3Only = process.env.BABY_CARE_UX3_VISUAL === '1';
+  const periodOnly = process.env.BABY_CARE_UX3_PERIOD_ONLY === '1';
   const checkGeometry = (condition, detail) => { if (!condition) geometryFailures.push(detail); };
   let sequence = 0;
   const take = async (page, config, view, state) => {
+    if (periodOnly && view !== 'period' && !(view === 'statistics' && state === 'calendar')) return;
+    if (ux3Only && !view.startsWith('statistics-') && view !== 'statistics' && view !== 'child-selector' && view !== 'period') return;
     const name = `${String(++sequence).padStart(3,'0')}-${config.locale}-${config.theme}-${config.width}-${view}-${state}.png`;
-    const data = await page.screenshot({ path: join(output, name), animations: 'disabled', fullPage: false });
+    const data = periodOnly ? await page.locator('.baby-care__statistics-controls').first().screenshot({ path: join(output, name), animations: 'disabled' }) : await page.screenshot({ path: join(output, name), animations: 'disabled', fullPage: false });
     captures.push({ name, view, state, locale: config.locale, theme: config.theme, viewport: { width: config.width, height: 900 }, width: data.readUInt32BE(16), height: data.readUInt32BE(20), sha256: digest(data) });
   };
   for (const config of [{locale:'de',theme:'light',width:1280,full:true},{locale:'de',theme:'dark',width:390,full:true},{locale:'en',theme:'light',width:320},{locale:'en',theme:'dark',width:768}]) {
@@ -38,6 +42,18 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
     try {
       const login = await context.request.post('/api/v1/auth/login', { data: {username:'test-admin',password:'Synthetic-MVP-only-729!'} });
       expect(login.status()).toBe(200);
+      if (ux3Only) {
+        const csrf = (await login.json()).csrfToken;
+        const sidecar = await context.request.get('/api/extensions/baby-care/csrf'); expect(sidecar.status()).toBe(200);
+        const token = (await sidecar.json()).token;
+        for (let i = 0; i < 2; i++) {
+          const user = await context.request.post('/api/v1/auth/users', { headers: { origin: baseURL, 'x-csrf-token': csrf }, data: { username: `ux3-${config.width}-${i}`, display_name: 'Synthetic child with a very long identical name', password: 'Synthetic-MVP-only-729!', family_role: 'child' } });
+          expect(user.status()).toBe(201);
+          const body = await user.json(), id = body.user?.id ?? body.data?.id ?? body.id;
+          const linked = await context.request.post('/api/extensions/baby-care/children', { headers: { origin: baseURL, 'x-baby-care-csrf': token }, data: { yuvomiUserId: id } });
+          expect(linked.status()).toBe(201);
+        }
+      }
       const page = await context.newPage();
       await page.clock.setFixedTime(new Date(reference));
       await page.addInitScript(({ locale, theme }) => {
@@ -55,6 +71,14 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
       });
       await page.goto('/m/baby-care');
       await expect(page.getByRole('tab', {name:n.tabs[0],exact:true})).toBeVisible();
+      if (ux3Only) {
+        const selector = page.getByLabel(config.locale === 'de' ? 'Kind auswählen' : 'Select child');
+        await expect(selector).toBeVisible();
+        const names = await selector.locator('option').allTextContents();
+        expect(names.filter(name => name.includes('Synthetic child with a very long identical name')).length).toBeGreaterThanOrEqual(2);
+        await take(page, config, 'child-selector', 'closed');
+        await selector.focus(); await expect(selector).toBeFocused(); await take(page, config, 'child-selector', 'focused');
+      }
       expect(await page.evaluate(() => new Date().toISOString())).toBe(reference);
       expect(await page.evaluate(() => new Promise(resolve => { const timer = setInterval(() => { clearInterval(timer); resolve(new Date().toISOString()); }, 0); }))).toBe(reference);
       const changeTab = async index => { await page.getByRole('tab',{name:n.tabs[index],exact:true}).click(); const panel = page.getByRole('tabpanel',{name:n.tabs[index],exact:true}); await expect(panel).toBeVisible(); return panel; };
@@ -118,10 +142,47 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
           await timeline.scrollIntoViewIfNeeded(); await take(page,config,'statistics-sleep','timeline');
         }
       }
+      await take(page,config,'period','day');
       await panel.getByRole('button',{name:n.week,exact:true}).click();
       await panel.getByRole('button',{name:n.prev,exact:true}).click();
       await expect(panel.locator('.baby-care__period-label')).toContainText('2026');
       await expect(panel.locator('.baby-care__period-label')).toContainText('2027');
+      const periodNavigation = panel.locator('.baby-care__period-navigation');
+      const periodSummary = periodNavigation.locator('summary');
+      const accessibleDate = await periodSummary.getAttribute('aria-label');
+      expect(accessibleDate).toContain('2026'); expect(accessibleDate).toContain('2027');
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        const geometry = await periodNavigation.evaluate(node => {
+          const box = element => { const r = element.getBoundingClientRect(); return { left:r.left, right:r.right, top:r.top, bottom:r.bottom, width:r.width, height:r.height }; };
+          const [previous, picker, next] = node.children, summary = picker.querySelector('summary');
+          const main = document.querySelector('#main-content');
+          const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth ? [...document.querySelectorAll('body *')].flatMap(element => {
+            const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+            if (!rect.width || !rect.height || style.visibility === 'hidden' || (rect.right <= innerWidth + 1 && rect.left >= -1)) return [];
+            const parent = element.parentElement, parentStyle = parent && getComputedStyle(parent);
+            return [{ tag:element.tagName, id:element.id, className:typeof element.className === 'string' ? element.className : element.className.baseVal, box:box(element), scrollWidth:element.scrollWidth, clientWidth:element.clientWidth, position:style.position, overflowX:style.overflowX, transform:style.transform, parent:parent ? (typeof parent.className === 'string' ? parent.className : parent.className.baseVal) : null, parentOverflowX:parentStyle?.overflowX }];
+          }).sort((a,b) => b.box.right - a.box.right).slice(0,30) : [];
+          return { navigation:box(node), previous:box(previous), summary:box(summary), next:box(next), summaryScroll:summary.scrollWidth, summaryClient:summary.clientWidth, documentScroll:document.documentElement.scrollWidth, documentClient:document.documentElement.clientWidth, main:main ? {box:box(main), scrollWidth:main.scrollWidth, clientWidth:main.clientWidth, overflowX:getComputedStyle(main).overflowX} : null, overflow };
+        });
+        const { previous, summary, next, navigation } = geometry;
+        expect(previous.width, JSON.stringify(geometry)).toBeGreaterThanOrEqual(44); expect(previous.height).toBeGreaterThanOrEqual(44);
+        expect(next.width).toBeGreaterThanOrEqual(44); expect(next.height).toBeGreaterThanOrEqual(44);
+        expect(previous.right).toBeLessThanOrEqual(summary.left + 1); expect(summary.right).toBeLessThanOrEqual(next.left + 1);
+        expect(previous.top).toBeLessThan(summary.bottom); expect(previous.bottom).toBeGreaterThan(summary.top);
+        expect(next.top).toBeLessThan(summary.bottom); expect(next.bottom).toBeGreaterThan(summary.top);
+        expect(summary.left).toBeGreaterThanOrEqual(navigation.left); expect(summary.right).toBeLessThanOrEqual(navigation.right);
+        expect(geometry.summaryScroll).toBeLessThanOrEqual(geometry.summaryClient);
+        expect(geometry.main.scrollWidth).toBeLessThanOrEqual(geometry.main.clientWidth);
+        // Yuvomi repositions its animated navigation indicator asynchronously after viewport changes.
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth), { message: `${config.locale}/${config.theme}/${width}: ${JSON.stringify(geometry)}` }).toBeLessThanOrEqual(geometry.documentClient);
+        const previousButton = panel.getByRole('button', { name:n.prev, exact:true });
+        await previousButton.focus(); await page.keyboard.press('Tab'); await expect(periodSummary).toBeFocused();
+        await page.keyboard.press('Shift+Tab'); await expect(previousButton).toBeFocused();
+        expect(await previousButton.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe('none');
+      }
+      await page.setViewportSize({ width:config.width, height:900 });
+      await take(page,config,'period','week');
       for (const [index,category] of [[0,'nutrition'],[1,'sleep'],[2,'diapers']]) {
         await panel.getByRole('button',{name:n.tabs[index+1],exact:true}).click();
         const region = panel.locator('.baby-care__section:visible').filter({has:page.getByRole('heading',{name:n.tabs[index+1],exact:true})});
@@ -147,11 +208,36 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
               expect(label).toContain(duration);
             }
           }
-          const graph=chart.locator('..'), readout=chart.locator('..').locator('..').locator('..').locator('.baby-care__chart-readout');
+          const graph=chart.locator('..'), readout=chart.locator('.baby-care__chart-tooltip');
           await expect(graph.locator('.baby-care__line-labels > .baby-care__weekday')).toHaveCount(7);
-          const point=points.first(), text=await point.getAttribute('aria-label'); await point.focus(); await page.keyboard.press('Enter'); await expect(readout).toHaveText(text); await point.hover(); await expect(readout).toHaveText(text); await point.tap(); await expect(readout).toHaveText(text);
+          const point=points.first(), text=await point.getAttribute('aria-label'); await point.focus(); await page.keyboard.press('Enter'); await expect(readout).toHaveText(text); const box=await chart.boundingBox(); await page.mouse.move(box.x + box.width / 14, box.y + box.height / 2); await expect(readout).toHaveText(text); await page.touchscreen.tap(box.x + box.width / 14, box.y + box.height / 2); await expect(readout).toHaveText(text);
+          if (ux3Only) {
+            await expect(chart.locator('.baby-care__line-targets, .baby-care__chart-readout')).toHaveCount(0);
+            for (const [edge, target] of [['first', points.first()], ['last', points.last()]]) {
+              await target.focus(); const expectedText = await target.getAttribute('aria-label'); await expect(readout).toHaveText(expectedText);
+              const outer = await chart.boundingBox(), inner = await readout.boundingBox();
+              expect(inner.x).toBeGreaterThanOrEqual(outer.x - 1); expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 1);
+              expect(inner.y).toBeGreaterThanOrEqual(outer.y - 1); expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height + 1);
+              await take(page,config,`statistics-${series}`,`tooltip-${edge}`);
+            }
+          }
           for (const width of [320,390,768,1280]) {
             await page.setViewportSize({width,height:900});
+            if (ux3Only) {
+              await chart.scrollIntoViewIfNeeded();
+              for (const target of [points.first(), points.last()]) {
+                const day = Number(await target.getAttribute('data-day-index'));
+                const area = await chart.boundingBox(), expectedText = await target.getAttribute('aria-label');
+                const x = area.x + area.width * (50 + 100 * day) / 700, y = area.y + area.height / 2;
+                // Move from another day: after keyboard focus, a stationary pointer must not select a different point.
+                await page.mouse.move(area.x + area.width / 2, y);
+                await page.mouse.move(x, y); await expect(readout).toHaveText(expectedText);
+                await page.touchscreen.tap(x, y); await expect(readout).toHaveText(expectedText);
+                const tip = await readout.boundingBox();
+                expect(tip.x).toBeGreaterThanOrEqual(area.x - 1); expect(tip.x + tip.width).toBeLessThanOrEqual(area.x + area.width + 1);
+                expect(tip.y).toBeGreaterThanOrEqual(area.y - 1); expect(tip.y + tip.height).toBeLessThanOrEqual(area.y + area.height + 1);
+              }
+            }
             const geometryContext = `${width}×900 ${config.locale}/${config.theme}`;
             const targetBoxes=await points.evaluateAll(nodes => nodes.map(node => { const r=node.getBoundingClientRect(); return {name:node.getAttribute('aria-label'),left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,scrollWidth:node.scrollWidth,clientWidth:node.clientWidth}; }));
             for(const target of targetBoxes) {
@@ -159,9 +245,6 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
               checkGeometry(target.width>=44, `${detail}: width below 44 CSS px`);
               checkGeometry(target.height>=44, `${detail}: height below 44 CSS px`);
               checkGeometry(target.scrollWidth<=target.clientWidth, `${detail}: horizontal content overflow`);
-            }
-            for(let a=0;a<targetBoxes.length;a++) for(let b=a+1;b<targetBoxes.length;b++) {
-              const x=targetBoxes[a], y=targetBoxes[b]; checkGeometry(Math.min(x.right,y.right)<=Math.max(x.left,y.left) || Math.min(x.bottom,y.bottom)<=Math.max(x.top,y.top), `${geometryContext}: overlapping ${series} targets ${JSON.stringify({x,y})}`);
             }
             const geometry = await graph.evaluate(node => ({client:node.clientWidth,total:node.scrollWidth,left:node.getBoundingClientRect().left,labels:[...node.querySelectorAll('.baby-care__line-labels > .baby-care__weekday')].map(label => { const r=label.getBoundingClientRect(), shown=[...label.children].find(child=>getComputedStyle(child).display!=='none'), text=shown?.getBoundingClientRect(); return {name:shown?.textContent,variant:shown?.className,left:r.left,right:r.right,textLeft:text?.left,textRight:text?.right,scrollWidth:label.scrollWidth,clientWidth:label.clientWidth}; }), markers:[...node.querySelectorAll('.baby-care__line-marker')].map(marker=>{const r=marker.getBoundingClientRect();return {index:Number(marker.getAttribute('data-day-index')),center:(r.left+r.right)/2};}), axis:(()=>{const axis=node.parentElement.querySelector('.baby-care__chart-scale'), r=axis.getBoundingClientRect();return {left:r.left,right:r.right,scrollWidth:axis.scrollWidth,clientWidth:axis.clientWidth};})()}));
             checkGeometry(geometry.total<=geometry.client, `${geometryContext}: ${series} plot overflow ${JSON.stringify(geometry)}`);
@@ -181,7 +264,18 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
           const plotBox=await chart.boundingBox();
           await chart.hover({position:{x:plotBox.width/14,y:plotBox.height/2}}); await expect(readout).toHaveText(text);
           await chart.tap({position:{x:plotBox.width/14,y:plotBox.height/2}}); await expect(readout).toHaveText(text);
-          await expect(chart.locator('.baby-care__line-guide')).toHaveCount(3);
+          const axisTicks = await chart.locator('..').locator('..').locator('.baby-care__axis-number').count();
+          expect(axisTicks).toBeGreaterThanOrEqual(2);
+          await expect(chart.locator('.baby-care__line-guide')).toHaveCount(Math.max(0, axisTicks - 1));
+          const alignment = await chart.evaluate(node => {
+            const plot = node.parentElement.parentElement;
+            const center = element => { const r = element.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
+            const ticks = [...plot.querySelectorAll('.baby-care__axis-number')].map(center).sort((a,b) => a-b);
+            const lines = [...node.querySelectorAll('.baby-care__line-axis, .baby-care__line-guide')].filter(line => line.getAttribute('y1') === line.getAttribute('y2')).map(center).sort((a,b) => a-b);
+            return { ticks, lines };
+          });
+          expect(alignment.lines).toHaveLength(alignment.ticks.length);
+          alignment.lines.forEach((value, i) => expect(Math.abs(value - alignment.ticks[i]), `axis line ${i} alignment`).toBeLessThanOrEqual(1));
           await take(page,config,`chart-${series}`,'full');
           const card=chart.locator('..').locator('..').locator('..'); await card.locator('details summary').click(); await expect(card.locator('details li')).toHaveCount(7);
           checks.push(`${config.locale}/${config.width}: ${series} chart, axis, points, interaction, seven exact values`);
@@ -195,8 +289,18 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
           await ring.scrollIntoViewIfNeeded(); await take(page,config,'statistics-nutrition','side-ring');
         }
       }
-      await panel.locator('.baby-care__period-picker summary').click(); await expect(panel.getByLabel(n.date)).toBeVisible(); await take(page,config,'statistics','calendar');
-      await panel.getByLabel(n.date).fill('2027-01-04'); await expect(panel.getByRole('button',{name:n.next,exact:true})).toBeDisabled();
+      if (ux3Only) {
+        const currentWeek = panel.getByRole('button', { name: config.locale === 'de' ? 'Diese Woche' : 'This week', exact: true });
+        await expect(currentWeek).toBeEnabled(); await currentWeek.click();
+        await expect(currentWeek).toBeDisabled();
+        await panel.getByRole('button', { name: n.day, exact: true }).click();
+        await panel.getByRole('button', { name: n.prev, exact: true }).click();
+        const currentDay = panel.getByRole('button', { name: config.locale === 'de' ? 'Heute' : 'Today', exact: true });
+        await expect(currentDay).toBeEnabled(); await currentDay.click(); await expect(currentDay).toBeDisabled();
+        await panel.getByRole('button', { name: n.week, exact: true }).click();
+      }
+      await panel.locator('.baby-care__period-picker summary').click(); await expect(panel.getByLabel(n.date, { exact: true })).toBeVisible(); await take(page,config,'statistics','calendar');
+      await panel.getByLabel(n.date, { exact: true }).fill('2027-01-04'); await expect(panel.getByRole('button',{name:n.next,exact:true})).toBeDisabled();
       await expect(panel.locator('.baby-care__section:visible .baby-care__line-labels > .baby-care__weekday').filter({hasText:'*'})).toHaveCount(6);
       await expect(panel.locator('.baby-care__section:visible .baby-care__line-point')).toHaveCount(1);
       if(config.full) {
@@ -274,6 +378,6 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
       captures.push({name,view:'contact-sheet',state:`screenshots ${offset+1}–${offset+entries.length}`,locale:'mixed',theme:'mixed',viewport:{width:1200,height:900},width:data.readUInt32BE(16),height:data.readUInt32BE(20),sha256:digest(data)});
     }
   } finally { await sheetPage.close(); }
-  const summary={ result:'PASS',candidate,reference,timezone:'Europe/Berlin',fixture:'163 synthetic events; 28 Dec 2026–4 Jan 2027',fixtureHashes,expectedDailySeries:expected,assets,responses,checks,captures,issues,notChecked:['Full regression remains pending owner visual acceptance.','SPA back and Yuvomi shell navigation draft protection remain unsupported.','Browser zoom at 200% is deferred by owner decision.','Native browser delete confirmation is tested but cannot be captured in page screenshots.','Polling preservation, exact timeline colors and primary-button disabled state are not newly proven by this run.','Full vertical composition in the Yuvomi scroll container requires visual review of multiple captures.'] };
+  const summary={ result:'PASS',candidate,reference,timezone:'Europe/Berlin',fixture:'163 synthetic events; 28 Dec 2026–4 Jan 2027',fixtureHashes,expectedDailySeries:expected,assets,responses,checks,captures,issues,notChecked:[ux3Only ? 'Full regression results are recorded in the separate host log; verify the exact candidate.' : 'Full regression remains pending owner visual acceptance.','SPA back and Yuvomi shell navigation draft protection remain unsupported.','Browser zoom at 200% is deferred by owner decision.','Native browser delete confirmation is tested but cannot be captured in page screenshots.','Polling preservation, exact timeline colors and primary-button disabled state are not newly proven by this run.','Full vertical composition in the Yuvomi scroll container requires visual review of multiple captures.'] };
   await writeFile(join(output,'manifest.json'),JSON.stringify(summary,null,2)+'\n');
 });

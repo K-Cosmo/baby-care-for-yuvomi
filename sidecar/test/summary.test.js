@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summarize, orderedEvents, lineSegments, formatFoodAmount } from '../../modules/baby-care/summary.js';
+import { summarize, orderedEvents, lineSegments, formatFoodAmount, chartScale } from '../../modules/baby-care/summary.js';
 
 test('historical quantities retain their shortest stored decimal representation in DE and EN', () => {
   for (const [locale, unknown, expected] of [
@@ -43,4 +43,24 @@ test('ordered event pages collapse duplicates and use actual start and determini
 test('line segments never bridge missing or unknown values and preserve zero', () => {
   assert.deepEqual(lineSegments([null, 0, 2, null, 3, 0, undefined]), [[1, 2], [4, 5]]);
   assert.deepEqual(lineSegments([0]), []);
+});
+
+
+test('chart scales are stable, zero-based, evenly spaced and never alter values', () => {
+  for (const [values, options] of [[[], {}], [[0, 0], {}], [[1], {}], [[0.0001], {}], [[Number.MIN_VALUE], {}], [[12.3456, 12.3456], {}], [[1234567], {}], [[1, 7], { integer: true }], [[11.2], { hours: true }]]) {
+    const original = [...values], scale = chartScale(values, options);
+    assert.deepEqual(values, original);
+    assert.equal(scale.ticks[0], 0);
+    assert.ok(scale.maximum >= Math.max(0, ...values));
+    assert.equal(scale.maximum, scale.ticks.at(-1));
+    const step = scale.ticks[1] - scale.ticks[0];
+    assert.ok(step > 0);
+    for (let i = 1; i < scale.ticks.length; i++) assert.ok(Math.abs((scale.ticks[i] - scale.ticks[i - 1]) - step) <= Math.max(step * 1e-10, Number.MIN_VALUE));
+    if (options.integer) assert.ok(scale.ticks.every(Number.isInteger));
+    for (const value of values) assert.ok(value / scale.maximum >= 0 && value / scale.maximum <= 1);
+    assert.deepEqual(chartScale(values, options), scale);
+  }
+  assert.deepEqual(chartScale([150]).ticks, [0, 50, 100, 150]);
+  assert.deepEqual(chartScale([100]).ticks, [0, 25, 50, 75, 100]);
+  assert.deepEqual(chartScale([11.2], { hours: true }).ticks, [0, 3, 6, 9, 12]);
 });

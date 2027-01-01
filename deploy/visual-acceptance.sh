@@ -39,7 +39,8 @@ manifest['candidateAfter'] = after[0]
 manifest['cleanup'] = 'PASS'
 (out / 'manifest.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n')
 destination.mkdir(parents=True, exist_ok=True)
-archive = destination / f"ux-0002-visual-{before[0][:7]}-{out.name[-8:]}.zip"
+label = "ux-0003-period" if os.environ.get("BABY_CARE_UX3_PERIOD_ONLY") == "1" else "ux-0003" if os.environ.get("BABY_CARE_UX3_VISUAL") == "1" else "ux-0002"
+archive = destination / f"{label}-visual-{before[0][:7]}-{out.name[-8:]}.zip"
 with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_DEFLATED) as z:
     z.write(out / 'manifest.json', 'manifest.json')
     for name in sorted(names): z.write(out / name, name)

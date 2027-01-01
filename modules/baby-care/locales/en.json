@@ -151,5 +151,8 @@
   "confirmRemoveProfile": "Permanently delete this profile and all its care events? Backups may still contain data.",
   "inactiveProfile": "Inactive or removed",
   "memberUnavailable": "Family members are temporarily unavailable.",
-  "noChildRead": "No child is linked yet."
+  "noChildRead": "No child is linked yet.",
+  "breastSide": "Breast side",
+  "goToday": "Today",
+  "thisWeek": "This week"
 }

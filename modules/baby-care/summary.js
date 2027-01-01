@@ -42,3 +42,22 @@ export function lineSegments(values) {
   const known = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
   return values.slice(1).flatMap((value, index) => known(values[index]) && known(value) ? [[index, index + 1]] : []);
 }
+
+// A chart scale is presentation only; the original measurements remain untouched.
+export function chartScale(values, { integer = false, hours = false } = {}) {
+  const maximum = Math.max(0, ...values.filter(value => Number.isFinite(value) && value >= 0));
+  if (!maximum) return { maximum: integer ? 4 : 1, ticks: integer ? [0, 1, 2, 3, 4] : [0, 0.25, 0.5, 0.75, 1] };
+  const target = maximum / 4 || Number.MIN_VALUE;
+  let step;
+  if (hours && target <= 24) {
+    step = [1 / 12, 1 / 6, 1 / 4, 1 / 2, 1, 2, 3, 6, 12, 24].find(value => value >= target);
+  } else {
+    const power = 10 ** Math.floor(Math.log10(target)) || Number.MIN_VALUE;
+    step = [1, 2, 2.5, 5, 10].map(value => value * power).find(value => value >= target);
+  }
+  if (integer) step = Math.max(1, Math.ceil(step));
+  let count = Math.ceil(maximum / step);
+  let ticks = Array.from({ length: count + 1 }, (_, index) => Number((index * step).toPrecision(12)));
+  if (ticks.at(-1) < maximum) { count++; ticks = Array.from({ length: count + 1 }, (_, index) => Number((index * step).toPrecision(12))); }
+  return { maximum: ticks.at(-1), ticks };
+}
