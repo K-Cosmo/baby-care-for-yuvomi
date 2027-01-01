@@ -85,6 +85,29 @@ export function openStore(path, { now = Date.now } = {}) {
   };
   return {
     close: () => db.close(),
+    suggestions: childId => {
+      const end = now(), start = new Date(end - 30 * 86400000).toISOString(), until = new Date(end).toISOString();
+      const groups = { bottleMl: new Map(), foodNames: new Map(), foodGrams: new Map() };
+      const add = (group, key, value, time, id) => {
+        const previous = group.get(key);
+        if (!previous) group.set(key, { value, time, id, count: 1, key: String(key) });
+        else { previous.count++; if (time > previous.time || (time === previous.time && id > previous.id)) Object.assign(previous, { value, time, id }); }
+      };
+      const amount = value => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2000;
+      for (const event of db.prepare("SELECT id,type,started_at,details FROM events WHERE child_id=? AND type IN ('bottle','complementary_food') AND started_at>=? AND started_at<=? ORDER BY started_at DESC,id DESC").iterate(childId, start, until)) {
+        const details = JSON.parse(event.details);
+        if (event.type === 'bottle' && amount(details.ml)) add(groups.bottleMl, details.ml, details.ml, event.started_at, event.id);
+        if (event.type === 'complementary_food') {
+          if (typeof details.food === 'string') {
+            const name = details.food.trim().replace(/\s+/gu, ' ');
+            if (name && name.length <= 200) add(groups.foodNames, name.toLowerCase(), name, event.started_at, event.id);
+          }
+          if (amount(details.grams)) add(groups.foodGrams, details.grams, details.grams, event.started_at, event.id);
+        }
+      }
+      const rank = group => [...group.values()].sort((a, b) => b.count - a.count || b.time.localeCompare(a.time) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).slice(0, 5).map(item => item.value);
+      return Object.fromEntries(Object.entries(groups).map(([key, group]) => [key, rank(group)]));
+    },
     statistics: (childId, boundaries) => {
       const normalized = boundaries.map(instant);
       db.exec('BEGIN');

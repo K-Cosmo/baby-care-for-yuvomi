@@ -154,5 +154,11 @@
   "noChildRead": "Noch kein Kind verknüpft.",
   "breastSide": "Brustseite",
   "goToday": "Heute",
-  "thisWeek": "Diese Woche"
+  "thisWeek": "Diese Woche",
+  "sideAssignments": "Dokumentierte Seitenzuordnungen",
+  "awakeSince": "Wach seit",
+  "sinceTime": "Seit",
+  "calculated": "berechnet",
+  "wakePhase": "Wachphase",
+  "foodSuggestions": "Mahlzeitvorschläge öffnen"
 }

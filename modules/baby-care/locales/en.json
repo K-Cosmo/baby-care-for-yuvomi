@@ -154,5 +154,11 @@
   "noChildRead": "No child is linked yet.",
   "breastSide": "Breast side",
   "goToday": "Today",
-  "thisWeek": "This week"
+  "thisWeek": "This week",
+  "sideAssignments": "Documented side assignments",
+  "awakeSince": "Awake for",
+  "sinceTime": "Since",
+  "calculated": "calculated",
+  "wakePhase": "Wake phase",
+  "foodSuggestions": "Open meal suggestions"
 }

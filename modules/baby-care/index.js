@@ -1,6 +1,6 @@
 import { getFormatLocale, getLocale, t } from '/i18n.js';
 import { localInput, localDay, fromLocal, boundaries, sameLocal, periodBoundaries, formatDuration, timelineTicks, hasOffsetTransition } from './time.js';
-import { orderedEvents, lineSegments, formatFoodAmount, chartScale } from './summary.js';
+import { orderedEvents, lineSegments, formatFoodAmount, chartScale, breastSides } from './summary.js';
 
 const prefix = '/api/extensions/baby-care';
 const label = key => t('extensions.baby-care.' + key);
@@ -18,9 +18,9 @@ export async function render(container, { signal } = {}) {
   const childSelector = el('select', null, { className: 'form-input baby-care__profile-select' });
   childSelector.setAttribute('aria-label', label('selectChild')); childSelector.hidden = true;
   const childControl = el('label', null, { className: 'baby-care__profile-control', hidden: true });
-  const childCaption = el('span', label('selectChild'), { className: 'baby-care__profile-caption' });
+  const childAvatar = el('span', null, { className: 'baby-care__profile-avatar' }); childAvatar.setAttribute('aria-hidden', 'true');
   const childChevron = el('span', '⌄', { className: 'baby-care__profile-chevron' }); childChevron.setAttribute('aria-hidden', 'true');
-  childControl.append(childCaption, childSelector, childChevron); toolbar.append(childControl);
+  childControl.append(childAvatar, childSelector, childChevron); toolbar.append(childControl);
   const body = el('div', null, { className: 'app-page__body baby-care' });
   const status = el('p', label('loading'), { className: 'baby-care__status' }); status.setAttribute('role', 'status');
   const retry = el('button', label('retry'), { type: 'button', hidden: true });
@@ -98,12 +98,19 @@ export async function render(container, { signal } = {}) {
   const food = el('input', null, { type: 'text', maxLength: 200 });
   const grams = el('input', null, { type: 'number', min: '0', max: '2000', step: '1', inputMode: 'numeric' });
   const notes = el('textarea', null, { maxLength: 2000, rows: 2 });
-  const field = (key, input) => { const node = el('label', label(key), { className: `baby-care__field baby-care__field--${key}` }); node.append(input); fields.append(node); return node; };
+  const suggestionGroups = {};
+  const field = (key, input, suggestion) => {
+    const node = el('label', label(key), { className: `baby-care__field baby-care__field--${key}` }); node.append(input);
+    if (!suggestion) { fields.append(node); return node; }
+    const wrapper = el('div', null, { className: 'baby-care__suggestion-field' });
+    const group = el('div', null, { className: 'baby-care__suggestions', hidden: true });
+    suggestionGroups[suggestion] = { group, input, wrapper }; wrapper.append(node, group); fields.append(wrapper); return wrapper;
+  };
   fields.append(type); const modeField = field('breastfeedingMode', breastfeedingMode);
   const startField = field('start', started); const endField = field('endOptional', ended);
   const side = segmented('side', ['left', 'right', 'both', 'unknown'], 'unknown');
-  const mlField = field('volume', ml), milkField = field('milk', milk);
-  const foodField = field('foodName', food), gramsField = field('foodGrams', grams);
+  const mlField = field('volume', ml, 'bottleMl'), milkField = field('milk', milk);
+  const foodField = field('foodName', food, 'foodNames'), gramsField = field('foodGrams', grams, 'foodGrams');
   const legacyNotice = el('p', label('legacyQuantity'), { id: 'baby-care-legacy-quantity', className: 'baby-care__field-hint', hidden: true });
   fields.append(legacyNotice);
   const diaper = segmented('diaperKind', ['wet', 'stool', 'both'], 'wet');
@@ -135,7 +142,7 @@ export async function render(container, { signal } = {}) {
     if (needed && !unloadArmed) { window.addEventListener('beforeunload', warnUnload); unloadArmed = true; }
     else if (!needed && unloadArmed) { window.removeEventListener('beforeunload', warnUnload); unloadArmed = false; }
   }
-  const reset = () => { form.reset(); editing = null; draftId = crypto.randomUUID(); captureOpen = false; syncUnloadGuard(); if (capture.open) capture.close(); capture.hidden = true; formStatus.textContent = ''; const previous = dialogInvoker; dialogInvoker = null; if (previous?.isConnected) previous.focus(); else tabs[selectedView]?.focus(); };
+  const reset = () => { closeFoodList(); form.reset(); syncAmountSelection(); editing = null; draftId = crypto.randomUUID(); captureOpen = false; syncUnloadGuard(); if (capture.open) capture.close(); capture.hidden = true; formStatus.textContent = ''; const previous = dialogInvoker; dialogInvoker = null; if (previous?.isConnected) previous.focus(); else tabs[selectedView]?.focus(); };
   const requestClose = () => { if (writing || (dirty() && !window.confirm(label('confirmDiscard')))) return false; reset(); return true; };
   const message = error => label(({ conflict: 'conflict', overlap: 'overlap', active_timer: 'activeTimerConflict', stale_revision: 'staleRevision', invalid_time: 'invalidTime', future_time: 'futureTime', end_before_start: 'endBeforeStart', invalid_input: 'invalidInput', session_changed: 'sessionChanged', denied: 'denied', inactive_child: 'inactiveChild', upstream_unavailable: 'memberUnavailable' })[error] || 'unavailable');
   function setWriting(value) {
@@ -151,6 +158,7 @@ export async function render(container, { signal } = {}) {
     started.value = event ? localInput(new Date(event.startedAt)) : localInput(openedAt);
     ended.value = event?.endedAt ? localInput(new Date(event.endedAt)) : '';
     side.value = event?.details.side || 'unknown'; ml.value = event?.details.ml ?? ''; milk.value = event?.details.milkType || 'unknown'; food.value = event?.details.food ?? ''; grams.value = event?.details.grams ?? ''; diaper.value = event?.details.kind || kindValue || 'wet'; notes.value = event?.notes || '';
+    syncAmountSelection();
     ml.step = event?.type === 'bottle' && !Number.isInteger(event.details.ml) ? 'any' : '1';
     grams.step = event?.type === 'complementary_food' && event.details.grams !== undefined && !Number.isInteger(event.details.grams) ? 'any' : '1';
     legacyNotice.hidden = ml.step !== 'any' && grams.step !== 'any';
@@ -158,10 +166,10 @@ export async function render(container, { signal } = {}) {
     grams.setAttribute('aria-describedby', grams.step === 'any' ? legacyNotice.id : '');
     breastfeedingMode.value = event?.details.durationUnknown ? 'unknownDuration' : event?.endedAt ? 'knownEnd' : 'liveTimer';
     formHeading.textContent = `${event ? `${label('edit')}: ${label(kind)}` : label(kind)} · ${child.member.displayName}`;
-    formStatus.textContent = ''; showFields(); initialDraft = draftValue(); capture.showModal(); formHeading.focus({ preventScroll: true });
+    formStatus.textContent = ''; showFields(); initialDraft = draftValue(); capture.showModal(); updateAmountButtons(); formHeading.focus({ preventScroll: true });
   }
   async function request(path, options = {}) {
-    if ((!options.method || options.method === 'GET') && /^\/(events|statistics)(?:[/?]|$)/.test(path)) {
+    if ((!options.method || options.method === 'GET') && /^\/(events|statistics|suggestions)(?:[/?]|$)/.test(path)) {
       if (!child) throw Error('unavailable');
       path += `${path.includes('?') ? '&' : '?'}childId=${encodeURIComponent(child.id)}`;
     }
@@ -169,6 +177,106 @@ export async function render(container, { signal } = {}) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw Error([401, 403].includes(response.status) ? 'denied' : result.error || 'unavailable');
     return result;
+  }
+  const foodGroup = suggestionGroups.foodNames.group;
+  foodGroup.className = 'baby-care__food-options'; foodGroup.id = 'baby-care-food-options';
+  foodGroup.setAttribute('role', 'listbox'); foodGroup.setAttribute('popover', 'manual');
+  food.setAttribute('role', 'combobox'); food.setAttribute('aria-autocomplete', 'list'); food.setAttribute('aria-controls', foodGroup.id); food.setAttribute('aria-expanded', 'false');
+  const foodToggle = el('button', '⌄', { type: 'button', className: 'baby-care__food-toggle', title: label('foodSuggestions') });
+  foodToggle.setAttribute('aria-label', label('foodSuggestions')); foodToggle.hidden = true; foodField.append(foodToggle);
+  let foodValues = [], foodOpen = false, foodIndex = -1;
+  function closeFoodList() {
+    foodOpen = false; foodIndex = -1; food.setAttribute('aria-expanded', 'false'); food.removeAttribute?.('aria-activedescendant');
+    if (foodGroup.matches?.(':popover-open')) foodGroup.hidePopover(); foodGroup.hidden = true;
+  }
+  function positionFoodList() {
+    if (!foodOpen || !food.getBoundingClientRect) return;
+    const box = food.getBoundingClientRect(), viewport = window.visualViewport;
+    const topEdge = viewport?.offsetTop ?? 0, bottomEdge = topEdge + (viewport?.height ?? window.innerHeight);
+    const below = bottomEdge - box.bottom, above = box.top - topEdge, height = Math.max(0, Math.min(220, Math.max(below, above) - 8));
+    const top = below >= Math.min(160, above) ? box.bottom : Math.max(topEdge, box.top - height);
+    foodGroup.setAttribute('style', `left:${Math.max(0, box.left)}px;top:${top}px;width:${box.width}px;max-height:${height}px`);
+  }
+  function renderFoodList(filter = true) {
+    const query = filter ? food.value.trim().replace(/\s+/gu, ' ').toLowerCase() : '';
+    const matches = foodValues.filter(value => value.toLowerCase().includes(query));
+    if (!matches.length) { closeFoodList(); return; }
+    foodIndex = Math.min(foodIndex, matches.length - 1);
+    foodGroup.replaceChildren(...matches.map((value, index) => {
+      const option = el('div', value, { id: `baby-care-food-option-${index}`, className: 'baby-care__food-option' });
+      option.setAttribute('role', 'option'); option.setAttribute('aria-selected', String(index === foodIndex));
+      option.addEventListener('pointerdown', event => event.preventDefault(), { signal });
+      option.addEventListener('click', () => { food.value = value; food.dispatchEvent(new Event('input', { bubbles: true })); closeFoodList(); food.focus(); }, { signal });
+      return option;
+    }));
+    foodGroup.hidden = false; foodOpen = true; food.setAttribute('aria-expanded', 'true');
+    if (foodIndex >= 0) food.setAttribute('aria-activedescendant', `baby-care-food-option-${foodIndex}`); else food.removeAttribute?.('aria-activedescendant');
+    if (foodGroup.showPopover && !foodGroup.matches(':popover-open')) foodGroup.showPopover();
+    positionFoodList();
+    if (foodIndex >= 0) foodGroup.children[foodIndex].scrollIntoView?.({ block: 'nearest' });
+  }
+  food.addEventListener('focus', () => renderFoodList(false), { signal });
+  food.addEventListener('blur', event => { if (!foodField.contains(event.relatedTarget) && !foodGroup.contains(event.relatedTarget)) closeFoodList(); }, { signal });
+  food.addEventListener('input', () => { foodIndex = -1; renderFoodList(); }, { signal });
+  food.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && foodOpen) { event.preventDefault(); event.stopPropagation(); closeFoodList(); return; }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); if (!foodOpen) renderFoodList(false); const n = foodGroup.children.length; if (n) { foodIndex = foodIndex < 0 ? (event.key === 'ArrowDown' ? 0 : n - 1) : (foodIndex + (event.key === 'ArrowDown' ? 1 : -1) + n) % n; renderFoodList(); } }
+    else if (event.key === 'Enter' && foodOpen && foodIndex >= 0) { event.preventDefault(); foodGroup.children[foodIndex].click(); }
+  }, { signal });
+  foodToggle.addEventListener('click', () => { if (foodOpen) closeFoodList(); else { food.focus(); renderFoodList(false); } }, { signal });
+  document.addEventListener('pointerdown', event => { if (foodOpen && !foodField.contains(event.target) && !foodGroup.contains(event.target)) closeFoodList(); }, { signal });
+  capture.addEventListener('scroll', positionFoodList, { signal });
+  window.addEventListener('resize', positionFoodList, { signal }); window.visualViewport?.addEventListener('resize', positionFoodList, { signal });
+  window.visualViewport?.addEventListener('scroll', positionFoodList, { signal });
+  function syncAmountSelection() {
+    for (const key of ['bottleMl', 'foodGrams']) {
+      const { group, input } = suggestionGroups[key];
+      for (const button of group.children) button.setAttribute('aria-pressed', String(!group.hidden && !button.hidden && input.value !== '' && input.value === button.textContent));
+    }
+  }
+  for (const key of ['bottleMl', 'foodGrams']) {
+    const { input } = suggestionGroups[key];
+    input.addEventListener('input', syncAmountSelection, { signal });
+  }
+  function updateAmountButtons() {
+    for (const key of ['bottleMl', 'foodGrams']) {
+      const { group, wrapper } = suggestionGroups[key], available = wrapper.clientWidth;
+      if (!available || !group.children.length) continue;
+      const buttons = [...group.children];
+      group.hidden = false;
+      for (const button of buttons) button.hidden = false;
+      const gap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
+      const widths = buttons.map(button => button.getBoundingClientRect().width);
+      const limit = available <= 176 ? 2 : available <= 304 ? 3 : 5;
+      let used = 0, full = false;
+      for (const [index, button] of buttons.entries()) {
+        const next = used + (index ? gap : 0) + widths[index];
+        full ||= index >= limit || next > available;
+        button.hidden = full;
+        if (!button.hidden) used = next;
+      }
+      group.hidden = buttons.every(button => button.hidden);
+    }
+    syncAmountSelection();
+  }
+  const amountObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(updateAmountButtons) : null;
+  for (const key of ['bottleMl', 'foodGrams']) amountObserver?.observe(suggestionGroups[key].wrapper);
+  signal?.addEventListener('abort', () => amountObserver?.disconnect(), { once: true });
+  function showSuggestions(values) {
+    for (const [key, { group, input }] of Object.entries(suggestionGroups)) {
+      const entries = Array.isArray(values?.[key]) ? values[key] : [];
+      const signature = JSON.stringify(entries); if (group.dataset.key === signature) continue;
+      if (key === 'foodNames') { group.dataset.key = signature; foodValues = entries; foodToggle.hidden = !entries.length; if (foodOpen) renderFoodList(); continue; }
+      group.dataset.key = signature; group.hidden = !entries.length;
+      group.replaceChildren(...entries.map(value => {
+        const button = el('button', String(value), { type: 'button', className: 'btn btn--secondary baby-care__suggestion' });
+        button.setAttribute('aria-pressed', 'false');
+        button.addEventListener('click', () => { input.value = String(value); input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); }, { signal });
+        return button;
+      }));
+    }
+    updateAmountButtons();
+    syncAmountSelection();
   }
   async function refreshToken() {
     let csrf;
@@ -249,6 +357,7 @@ export async function render(container, { signal } = {}) {
   }
   const section = (panel, title) => { const node = el('section', null, { className: 'baby-care__section' }); node.append(el('h2', label(title))); panel.append(node); return node; };
   const current = el('div'); const currentSection = section(panels.overview, 'current'); currentSection.hidden = true; currentSection.append(current);
+  const overviewWake = el('div'); currentSection.append(overviewWake);
   const overviewStatistics = el('div', null, { className: 'baby-care__statistics' });
   section(panels.overview, 'todayOverview').append(overviewStatistics);
   const recent = el('div'); const recentMore = el('button', label('moreToday'), { type: 'button', hidden: true });
@@ -256,8 +365,9 @@ export async function render(container, { signal } = {}) {
   const categoryNodes = {};
   for (const [view, kinds] of [['nutrition', ['breastfeeding', 'bottle', 'complementary_food']], ['sleep', ['sleep']], ['diapers', ['diaper']]]) {
     const active = el('div'), last = el('div'), history = el('div');
-    if (view === 'sleep') section(panels[view], 'current').append(active);
-    categoryNodes[view] = { kinds, active, last, history };
+    const activeSection = view === 'sleep' ? section(panels[view], 'current') : null;
+    if (activeSection) activeSection.append(active);
+    categoryNodes[view] = { kinds, active, activeSection, last, history };
   }
   const statisticsNodes = {}, compactNodes = {};
   let statisticsMode = 'day', statisticsDate = localDay(new Date()), statisticsRequest = 0, selectedStatistics = 'nutrition';
@@ -305,7 +415,7 @@ export async function render(container, { signal } = {}) {
     node.lastSection = section(panels[view], 'lastRecorded'); node.lastSection.append(node.last);
     node.historyStatus = el('p'); section(panels[view], 'todayHistory').append(node.historyStatus, node.history);
   }
-  const wakes = el('div'); section(panels.sleep, 'wakePhases').append(wakes);
+  const sleepWake = el('div'); categoryNodes.sleep.activeSection.append(sleepWake);
   let latestEvents = [];
   function statisticsBoundaries() {
     return periodBoundaries(statisticsDate, statisticsMode);
@@ -377,13 +487,17 @@ export async function render(container, { signal } = {}) {
       const dateFormat = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium' });
       const weekdayFull = new Intl.DateTimeFormat(getLocale(), { weekday: 'long' });
       const fullDate = day => `${weekdayFull.format(new Date(day.from))}, ${dateFormat.format(new Date(day.from))}`;
+      const shortWeekday = new Intl.DateTimeFormat(getLocale(), { weekday: 'short' });
       const selectDay = index => {
         if (values[index] === null) return;
-        tooltip.textContent = `${fullDate(result.days[index])}: ${describe(result.days[index], index)}`;
+        const day = result.days[index], date = new Date(day.from);
+        const exact = view === 'diapers' ? `${formatNumber(day.diapers.total)} ${label('diapers')}` : valueText ? valueText(day, index) : describe(day, index);
+        tooltip.replaceChildren(el('span', `${shortWeekday.format(date)}, ${dateFormat.format(date)}`, { className: 'baby-care__tooltip-date' }), el('strong', exact, { className: 'baby-care__tooltip-value' }));
         tooltip.hidden = false; cursor.hidden = false;
         if (typeof chart.getBoundingClientRect === 'function') {
           const box = chart.getBoundingClientRect(), left = box.width * x(index) / 700, top = box.height * y(values[index]) / 180;
-          tooltip.setAttribute('style', `left:clamp(0px, ${Math.max(0, left - tooltip.offsetWidth / 2)}px, max(0px, calc(100% - min(100%, 12rem))));top:${Math.max(0, Math.min(box.height - tooltip.offsetHeight, top - tooltip.offsetHeight - 4))}px`);
+          const preferred = top >= tooltip.offsetHeight + 10 ? top - tooltip.offsetHeight - 10 : top + 10;
+          tooltip.setAttribute('style', `left:clamp(0px, ${Math.max(0, left - tooltip.offsetWidth / 2)}px, max(0px, calc(100% - min(100%, 12rem))));top:${Math.max(0, Math.min(box.height - tooltip.offsetHeight, preferred))}px`);
         }
         cursor.setAttribute('style', `left:${x(index) / 7}%`);
         for (const point of chart.querySelectorAll('button')) point.setAttribute('aria-pressed', String(Number(point.getAttribute('data-day-index')) === index));
@@ -458,18 +572,23 @@ export async function render(container, { signal } = {}) {
       if (unknownDuration) cards.children[1].append(el('p', `${label('durationUnknownLabel')}: ${formatNumber(unknownDuration)}`));
       if (unknownAmount) cards.children[2].append(el('p', `${label('foodUnknownCount')}: ${formatNumber(unknownAmount)}`));
       summary.append(cards);
-      const sideTotal = totals('breastfeeding', 'count');
-      if (sideTotal) {
+      const sideEvents = totals('breastfeeding', 'count');
+      if (sideEvents) {
         const sides = el('section', null, { className: 'baby-care__side-counts' }); sides.append(el('h3', label('breastSide')));
-        const counts = ['left', 'right', 'both', 'unknown'].map(side => result.days.reduce((sum, day) => sum + day.breastfeeding.sides[side], 0));
-        let angle = 0; const segments = counts.map((count, index) => { const start = angle; angle += 100 * count / sideTotal; return `var(--bc-side-${index}) ${start}% ${angle}%`; });
-        const ring = el('div', null, { className: 'baby-care__side-ring' }); ring.setAttribute('style', `background:conic-gradient(${segments.join(',')})`); ring.setAttribute('role', 'img'); ring.setAttribute('aria-label', `${label('total')}: ${formatNumber(sideTotal)}`); ring.append(el('strong', formatNumber(sideTotal), { className: 'baby-care__side-total' })); sides.append(ring);
+        const { left, right, total: sideTotal, unknown } = breastSides(result.days);
+        const counts = [left, right];
         const legend = el('ul');
-        for (const [index, side] of ['left', 'right', 'both', 'unknown'].entries()) {
-          const percent = new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(counts[index] / sideTotal);
-          const item = el('li', `${label(side)}: ${formatNumber(counts[index])} · ${percent}`); item.className = `baby-care__side-legend--${index}`; legend.append(item);
+        if (sideTotal) {
+          let angle = 0; const segments = counts.map((count, index) => { const start = angle; angle += 100 * count / sideTotal; return `var(--bc-side-${index}) ${start}% ${angle}%`; });
+          const ring = el('div', null, { className: 'baby-care__side-ring' }); ring.setAttribute('style', `background:conic-gradient(${segments.join(',')})`); ring.setAttribute('role', 'img'); ring.setAttribute('aria-label', `${label('sideAssignments')}: ${formatNumber(sideTotal)}`); ring.append(el('strong', formatNumber(sideTotal), { className: 'baby-care__side-total' })); sides.append(ring);
         }
-        sides.append(legend); summary.append(sides);
+        for (const [index, side] of ['left', 'right'].entries()) {
+          const percent = sideTotal ? ` · ${new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(counts[index] / sideTotal)}` : '';
+          const item = el('li', `${label(side)}: ${formatNumber(counts[index])}${percent}`); item.className = `baby-care__side-legend--${index}`; legend.append(item);
+        }
+        const unknownItem = el('li', `${label('unknown')}: ${formatNumber(unknown)}`); unknownItem.className = 'baby-care__side-legend--3'; legend.append(unknownItem);
+        sides.append(legend);
+        summary.append(sides);
       }
       output.append(summary);
       if (result.days.length > 1) {
@@ -520,7 +639,7 @@ export async function render(container, { signal } = {}) {
           const legend = el('div', null, { className: 'baby-care__legend' });
           for (const [kind, text] of [['sleep', 'recordedSleep'], ['ongoing', 'ongoingSleep'], ['wake', 'derivedWake'], ['unknown', 'unknownPeriod']]) { const item = el('span'); const swatch = el('span', null, { className: `baby-care__legend-swatch baby-care__legend-swatch--${kind}` }); swatch.setAttribute('aria-hidden', 'true'); item.append(swatch, document.createTextNode(label(text))); legend.append(item); }
           const disclosure = el('details'); disclosure.append(el('summary', label('exactValues')), list);
-          group.append(timeline, axis, legend, el('p', label('timelineUnknown')), disclosure);
+          group.append(timeline, axis, legend, disclosure);
         }
         output.append(group);
       }
@@ -589,6 +708,10 @@ export async function render(container, { signal } = {}) {
       const text = `${label('elapsed')}: ${durationText(minutes * 60000)}`;
       if (node.textContent !== text) node.textContent = text;
     }
+    for (const node of body.querySelectorAll('[data-wake-start]')) {
+      const text = `${label('awakeSince')}: ${durationText(Math.max(0, Date.now() - Date.parse(node.dataset.wakeStart)))}`;
+      if (node.textContent !== text) node.textContent = text;
+    }
   }
   function replaceRecords(target, nodes) {
     const focusedCard = document.activeElement?.closest?.('[data-event-id]');
@@ -612,21 +735,32 @@ export async function render(container, { signal } = {}) {
     renderEvents(history, visible, next && filter.value !== 'all' ? 'noMatchesLoaded' : 'empty');
     more.hidden = !next;
   }
-  let wakesKey = '';
-  function renderWakes(events, neighbors, from, to, partial) {
-    const key = JSON.stringify([events.filter(event => event.type === 'sleep'), neighbors, from, to, partial]);
-    if (wakesKey === key) return; wakesKey = key; wakes.replaceChildren();
-    if (partial) { wakes.append(el('p', label('partialToday'))); return; }
-    const sleeps = [...new Map([...neighbors, ...events].filter(e => e.type === 'sleep').map(e => [e.id, e])).values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-    let found = false;
-    for (let i = 1; i < sleeps.length; i++) {
-      const previous = sleeps[i - 1]; if (!previous.endedAt || previous.endedAt > sleeps[i].startedAt) continue;
-      const start = Math.max(Date.parse(previous.endedAt), Date.parse(from)), end = Math.min(Date.parse(sleeps[i].startedAt), Date.parse(to));
-      if (end <= start) continue;
-      const format = new Intl.DateTimeFormat(getLocale(), { timeStyle: 'short' });
-      wakes.append(el('p', `${format.format(new Date(start))} – ${format.format(new Date(end))} · ${durationText(end - start)}`)); found = true;
+  function wakeCard(start, end = null) {
+    const node = el('article', null, { className: 'baby-care__event baby-care__wake' });
+    const content = el('div', null, { className: 'baby-care__event-content' });
+    const heading = el('h3', `☀ ${label('wakePhase')}`, { className: 'baby-care__event-title' });
+    const format = new Intl.DateTimeFormat(getLocale(), { timeStyle: 'short' });
+    if (end) content.append(heading, el('strong', durationText(Date.parse(end) - Date.parse(start)), { className: 'baby-care__event-amount' }), el('p', `${format.format(new Date(start))} – ${format.format(new Date(end))} · ${label('calculated')}`));
+    else {
+      const elapsed = el('strong', null, { className: 'baby-care__event-amount' }); elapsed.dataset.wakeStart = start;
+      content.append(heading, elapsed, el('p', `${label('sinceTime')} ${format.format(new Date(start))} · ${label('calculated')}`));
     }
-    if (!found) wakes.append(el('p', label('unknownWakes')));
+    node.append(content); return node;
+  }
+  function renderSleepTimeline(events, result, partial) {
+    const timeline = result?.days?.[0]?.sleep?.timeline;
+    const target = categoryNodes.sleep.history;
+    const segments = !partial && timeline?.complete ? timeline.segments.filter(segment => segment.kind === 'wake') : [];
+    const sleeps = events.filter(event => event.type === 'sleep');
+    const key = JSON.stringify([sleeps, segments, access, canWrite(), writing]);
+    if (renderedLists.get(target) !== key) {
+      const entries = [...sleeps.map(event => ({ at: event.startedAt, node: card(event) })), ...segments.map(segment => ({ at: segment.from, node: wakeCard(segment.from, segment.to) }))].sort((a, b) => b.at.localeCompare(a.at));
+      replaceRecords(target, entries.length ? entries.map(entry => entry.node) : [el('p', label('noCategoryEntries'))]); renderedLists.set(target, key);
+    }
+    const start = !result?.activeSleep && timeline?.complete && result.lastSleepEndAt && Date.parse(result.lastSleepEndAt) <= Date.parse(result.asOf) ? result.lastSleepEndAt : '';
+    for (const target of [overviewWake, sleepWake]) if (target.dataset.start !== start) { target.dataset.start = start; target.replaceChildren(...(start ? [wakeCard(start)] : [])); }
+    categoryNodes.sleep.active.hidden = !!start;
+    if (start) currentSection.hidden = false;
   }
   async function loadHistory(append = false) {
     if (append && !next) return;
@@ -654,12 +788,14 @@ export async function render(container, { signal } = {}) {
     const day = localDay(new Date());
     if (todayKey !== day) { todayKey = day; todayPages = 10; todayVisible = 10; todayEvents = []; todayCursor = null; }
     const requestId = ++todayRequest, previousVisible = new Set(todayEvents.slice(0, todayVisible).map(event => event.id));
-    const [from, to] = boundaries(day); let cursor = null, neighbors = [], events = [];
+    const [from, to] = boundaries(day); let cursor = null, events = [];
+    const queryStats = new URLSearchParams(); queryStats.append('boundary', from); queryStats.append('boundary', to);
+    const timelineRequest = request('/statistics?' + queryStats).catch(() => null);
     for (let page = 0; page < todayPages; page++) {
       const query = new URLSearchParams({ from, to });
       if (cursor) { query.set('cursorAt', cursor.startedAt); query.set('cursorId', cursor.id); }
       const result = await request('/events?' + query); if (requestId !== todayRequest) return;
-      events.push(...result.events); cursor = result.next; neighbors = result.sleepNeighbors;
+      events.push(...result.events); cursor = result.next;
       if (!cursor) break;
     }
     events = orderedEvents(events); todayPartial = !!cursor; todayCursor = cursor; todayEvents = events;
@@ -668,12 +804,14 @@ export async function render(container, { signal } = {}) {
     for (const { kinds, history: target, historyStatus, last, lastSection } of Object.values(categoryNodes)) {
       const subset = events.filter(event => kinds.includes(event.type));
       historyStatus.textContent = todayPartial ? label('partialToday') : '';
-      renderEvents(target, subset, 'noCategoryEntries');
+      if (target !== categoryNodes.sleep.history) renderEvents(target, subset, 'noCategoryEntries');
       const earlier = latestEvents.filter(event => kinds.includes(event.type) && !todayIds.has(event.id));
       lastSection.hidden = !earlier.length;
       renderEvents(last, earlier, null);
     }
-    renderRecent(); renderWakes(events, neighbors, from, to, todayPartial);
+    const sleepStats = await timelineRequest; if (requestId !== todayRequest) return;
+    if (!sleepStats?.days?.[0]?.sleep?.timeline?.complete && !todayPartial) categoryNodes.sleep.historyStatus.textContent = label('timelinePartial');
+    renderRecent(); renderSleepTimeline(events, sleepStats, todayPartial);
   }
   recentMore.addEventListener('click', async () => {
     if (recentMore.disabled) return;
@@ -684,6 +822,7 @@ export async function render(container, { signal } = {}) {
   }, { signal });
   function invalidateChildData() {
     switchingChild = true; dataRevision++; historyRequest++; todayRequest++; statisticsRequest++;
+    showSuggestions(null);
     dayEvents = []; next = null; historyPages = 1; todayEvents = []; todayCursor = null; todayKey = ''; latestEvents = [];
     for (const panel of Object.values(panels)) panel.hidden = true;
   }
@@ -708,6 +847,19 @@ export async function render(container, { signal } = {}) {
       if (childSelector.dataset.optionsKey !== optionsKey) { childSelector.replaceChildren(...options.map(item => el('option', item.name, { value: String(item.id) }))); childSelector.dataset.optionsKey = optionsKey; }
       childSelector.hidden = children.length < 2; childControl.hidden = children.length < 2; childSelector.value = child ? String(child.id) : '';
       childSelector.title = options.find(item => item.id === child?.id)?.name ?? '';
+      const avatar = child?.member?.avatarData;
+      const safeAvatar = typeof avatar === 'string' && (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(avatar) || new RegExp(`^/api/v1/people/${child.yuvomiUserId}/avatar\\?v=[0-9a-f]{32}$`).test(avatar));
+      const avatarKey = safeAvatar ? avatar : (child?.member?.displayName ?? child?.historicalName ?? '?').trim().slice(0, 1).toLocaleUpperCase();
+      if (childAvatar.dataset.key !== avatarKey) {
+        childAvatar.dataset.key = avatarKey;
+        if (safeAvatar) {
+          const image = el('img', null, { alt: '' });
+          const fallback = (child?.member?.displayName ?? child?.historicalName ?? '?').trim().slice(0, 1).toLocaleUpperCase();
+          image.addEventListener('error', () => { if (childAvatar.dataset.key === avatarKey) childAvatar.textContent = fallback; }, { signal });
+          image.src = avatar; childAvatar.replaceChildren(image);
+        }
+        else childAvatar.textContent = avatarKey;
+      }
       noChild.hidden = !!child; nav.hidden = !child; quickRegion.hidden = !child;
       if (!child) noChild.textContent = label(admin && access === 'write' ? 'noChild' : 'noChildRead');
       if (!child && captureOpen) reset();
@@ -716,8 +868,12 @@ export async function render(container, { signal } = {}) {
       // Restore the selected panel after an unavailable or no-child state.
       if (!switchingChild) for (const key of views) panels[key].hidden = tabs[key].getAttribute('aria-selected') !== 'true';
       const readRevision = dataRevision;
+      const suggestionRequest = request('/suggestions').catch(() => null);
       const [active, recentEvents] = await Promise.all([request('/events/active'), request('/events/latest')]);
       if (readRevision !== dataRevision) { refreshPending = true; return; }
+      const suggestions = await suggestionRequest;
+      if (readRevision !== dataRevision) { refreshPending = true; return; }
+      showSuggestions(suggestions);
       currentSection.hidden = !active.events.length; renderEvents(current, active.events, null, true);
       const sleeps = active.events.filter(e => e.type === 'sleep');
       renderEvents(categoryNodes.sleep.active, sleeps, 'nothingActive', true);

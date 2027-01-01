@@ -101,13 +101,16 @@ elif [[ $# == 1 && $1 == --browser-login ]]; then
 elif [[ $# == 1 && $1 == --browser-child ]]; then
   mode=focused
   browser_args=(--grep 'child selection isolates active timers and history across profiles')
+elif [[ $# == 1 && $1 == --browser-quantity ]]; then
+  mode=focused
+  browser_args=(--grep 'quantity suggestion selection tracks edited values and resize')
 elif [[ $# == 1 && $1 == --visual-acceptance ]]; then
   mode=visual
   browser_args=(tests/visual-acceptance.spec.js)
 elif [[ $# == 1 && $1 == --browser-navigation ]]; then
   mode=browser
   browser_args=(--grep 'responsive layouts, keyboard selection, localization and themes|statistics show recorded day and Monday-based week with derived sleep intervals')
-elif [[ $# != 0 || ! -t 0 ]]; then printf 'Usage: bash deploy/qualify-mvp.sh [--browser-tests|--browser-failures|--browser-login|--browser-child|--browser-navigation|--visual-acceptance]\n' >&2; exit 2
+elif [[ $# != 0 || ! -t 0 ]]; then printf 'Usage: bash deploy/qualify-mvp.sh [--browser-tests|--browser-failures|--browser-login|--browser-child|--browser-quantity|--browser-navigation|--visual-acceptance]\n' >&2; exit 2
 fi
 for tool in git node podman caddy curl ss awk grep cp chmod mktemp mkdir find cat rm rmdir sleep; do
   command -v "$tool" >/dev/null || { printf 'Missing required program: %s\n' "$tool" >&2; exit 1; }

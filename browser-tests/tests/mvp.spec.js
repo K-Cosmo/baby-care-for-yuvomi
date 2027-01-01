@@ -465,11 +465,15 @@ test('dirty dialog cancellation is confirmed and outage retry preserves inputs',
 
 test('two independent caregivers see shared records and enforce none/read/write', async ({ caregiverContexts }) => {
   const first = await caregiverContexts.first.newPage(), second = await caregiverContexts.second.newPage();
-  await useSession(first, admin); await useSession(second, member);
+  const referenceTime = Date.now();
+  await useSession(first, admin, 'en', 'light', null, false, referenceTime); await useSession(second, member, 'en', 'light', null, false, referenceTime);
   const form = await capture(first, 'Nutrition', 'Bottle');
   await form.getByLabel('Consumed volume (ml)').fill('75');
   await form.getByLabel('Notes (optional)').fill('shared synthetic'); await save(form);
   await second.reload(); await expect(await eventCard(second, 'shared synthetic')).toBeVisible();
+  const sharedSuggestions = await capture(second, 'Nutrition', 'Bottle');
+  await expect(sharedSuggestions.getByRole('button', { name: '75', exact: true })).toBeVisible();
+  await sharedSuggestions.getByRole('button', { name: 'Cancel', exact: true }).click();
   await permissions('read');
   expect((await member.get(prefix + '/status')).status()).toBe(200);
   await second.reload(); const nutrition = await tab(second, 'Nutrition');
@@ -689,15 +693,15 @@ test('statistics show recorded day and Monday-based week with derived sleep inte
   for (const point of [graph.locator('.baby-care__line-point').first(), graph.locator('.baby-care__line-point').last()]) {
     await point.focus(); await expect(point).toBeFocused();
     const text = await point.getAttribute('aria-label');
-    await expect(graph.locator('.baby-care__chart-tooltip')).toHaveText(text);
-    await page.keyboard.press('Enter'); await expect(graph.locator('.baby-care__chart-tooltip')).toHaveText(text);
+    await expect(graph.locator('.baby-care__tooltip-value')).toHaveText(text.split(': ').at(-1));
+    await page.keyboard.press('Enter'); await expect(graph.locator('.baby-care__tooltip-value')).toHaveText(text.split(': ').at(-1));
     const before = await graph.boundingBox();
     const bounds = await graph.locator('.baby-care__chart-tooltip').boundingBox();
     expect(bounds.x).toBeGreaterThanOrEqual(before.x - 1); expect(bounds.x + bounds.width).toBeLessThanOrEqual(before.x + before.width + 1);
     expect(bounds.y).toBeGreaterThanOrEqual(before.y - 1); expect(bounds.y + bounds.height).toBeLessThanOrEqual(before.y + before.height + 1);
     const index = Number(await point.getAttribute('data-day-index'));
     await page.mouse.move(before.x + before.width * (50 + 100 * index) / 700, before.y + before.height / 2);
-    await expect(graph.locator('.baby-care__chart-tooltip')).toHaveText(text);
+    await expect(graph.locator('.baby-care__tooltip-value')).toHaveText(text.split(': ').at(-1));
     const after = await graph.boundingBox(); expect(after.width).toBe(before.width); expect(after.height).toBe(before.height);
   }
   await page.mouse.move(0, 0); await expect(graph.locator('.baby-care__chart-tooltip')).toBeHidden();
@@ -934,15 +938,15 @@ test('capture unapproved visual candidates for views, forms and settings', async
 });
 
 test('module asset responses retain full URL, status and body identity', async ({ page }, testInfo) => {
-  const expected = Object.fromEntries(await Promise.all(['index.js','style.css','summary.js','time.js'].map(async name => [name, createHash('sha256').update(await readFile(`modules/baby-care/${name}`)).digest('hex')])));
+  const expected = Object.fromEntries(await Promise.all(['index.js','style.css','summary.js','time.js','locales/de.json','locales/en.json'].map(async name => [name, createHash('sha256').update(await readFile(`modules/baby-care/${name}`)).digest('hex')])));
   const responses=[], tasks=[];
   page.on('response', response => {
     const url=new URL(response.url());
-    const match=url.pathname.match(/^\/api\/v1\/modules\/assets\/baby-care\/(index\.js|style\.css|summary\.js|time\.js)$/);
+    const match=url.pathname.match(/^\/api\/v1\/modules\/assets\/baby-care\/(index\.js|style\.css|summary\.js|time\.js|locales\/(?:de|en)\.json)$/);
     if (!match) return;
     tasks.push((async()=>{
       const status=response.status(), body=status===200?await response.body():null;
-      responses.push({url:url.href,method:response.request().method(),status,name:match[1],sha256:body===null?null:createHash('sha256').update(body).digest('hex'),bytes:body?.length??null,contentLength:response.headers()['content-length']??null,cacheControl:response.headers()['cache-control']??null,serviceWorker:response.fromServiceWorker()});
+      responses.push({url:url.href,method:response.request().method(),status,name:match[1],sha256:body===null?null:createHash('sha256').update(body).digest('hex'),bytes:body?.length??null,contentLength:response.headers()['content-length']??null,cacheControl:response.headers()['cache-control']??null,etag:response.headers()['etag']??null,lastModified:response.headers()['last-modified']??null,serviceWorker:response.fromServiceWorker()});
     })());
   });
   await useSession(page, admin);
@@ -1039,7 +1043,7 @@ test('polling shares caregiver changes and retains interaction state without ove
   await second.clock.fastForward(30000); await refreshed;
   await expect(chartPoint).toBeFocused();
   expect(await chartPoint.evaluate(node => node === window.__uxChartPoint)).toBe(true);
-  await expect(nutrition.locator('.baby-care__chart-tooltip').first()).toHaveText(pointText);
+  await expect(nutrition.locator('.baby-care__tooltip-value').first()).toHaveText(pointText.split(': ').at(-1));
   await second.evaluate(()=>{window.__uxTeardownSentinel=true;});
   await second.locator('.nav-sidebar').getByRole('link',{name:'Overview',exact:true}).click();
   await expect(second.locator('.baby-care')).toHaveCount(0);
@@ -1156,6 +1160,10 @@ test('child selection isolates active timers and history across profiles', async
   }
   await page.locator('.baby-care__actions').getByRole('button', { name: 'Bottle', exact: true }).click();
   const dialog = page.locator('.baby-care__capture'); await expect(dialog).toContainText(second.displayName);
+  await expect(dialog.getByRole('button', { name: '120', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '50', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: '120', exact: true }).click();
+  await expect(dialog.getByLabel('Consumed volume (ml)')).toHaveValue('120'); await expect(dialog).toBeVisible();
   await dialog.getByLabel('Consumed volume (ml)').fill('42');
   page.once('dialog', prompt => prompt.dismiss());
   await dialog.getByRole('button', { name: 'Cancel' }).click();
@@ -1165,6 +1173,10 @@ test('child selection isolates active timers and history across profiles', async
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await selector.selectOption(String(currentChildId));
   await expect(active(page, 'Overview', 'first child timer')).toBeVisible();
+  await page.locator('.baby-care__actions').getByRole('button', { name: 'Bottle', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: '50', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '120', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
   await page.setViewportSize({ width: 390, height: 900 });
   const stats = await tab(page, 'Statistics'); await stats.getByRole('button', { name: 'Nutrition', exact: true }).click();
   await stats.locator('.baby-care__period-picker summary').click();
@@ -1257,4 +1269,41 @@ test('child selection isolates active timers and history across profiles', async
     await testInfo.attach('child-contact-sheet', { body: await contact.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png' });
   } finally { await contact.close(); }
   await testInfo.attach('child-screenshot-manifest', { body: JSON.stringify({ candidate: process.env.BABY_CARE_VISUAL_CANDIDATE ?? null, referenceTime: new Date(referenceTime).toISOString(), sleepStart, mealStart, timeBasis: 'Host clock and running Playwright browser clocks; synthetic events relative to referenceTime.', captures: captures.map(({ data, ...item }) => item), note: 'Synthetic data only; owner review pending.' }, null, 2), contentType: 'application/json' });
+});
+
+test('quantity suggestion selection tracks edited values and resize', async ({ page }) => {
+  const {token} = await (await admin.get(prefix + '/csrf')).json();
+  const startedAt = new Date(Date.now() - 1000).toISOString();
+  const headers = { 'x-baby-care-csrf':token };
+  for (const [index,type,details] of [
+    [1,'bottle',{ml:120}], [2,'bottle',{ml:90}], [3,'bottle',{ml:0}], [4,'bottle',{ml:180}],
+    [5,'complementary_food',{food:'Synthetic quantity meal',grams:30}], [6,'complementary_food',{food:'Synthetic quantity meal',grams:60}], [7,'complementary_food',{food:'Synthetic quantity meal',grams:0}], [8,'complementary_food',{food:'Synthetic quantity meal',grams:80}],
+  ]) {
+    const response=await admin.post(prefix+'/events',{headers,data:{id:`00000000-0000-4000-8000-${String(700+index).padStart(12,'0')}`,childId:currentChildId,type,startedAt,endedAt:null,details,notes:`synthetic quantity ${index}`}});
+    expect(response.status()).toBe(201);
+  }
+  await useSession(page,admin,'en','light',null,false,Date.now());
+  const history=await tab(page,historyTabName);
+  for (const [note,field,expected] of [['synthetic quantity 1','Consumed volume (ml)','120'],['synthetic quantity 5','Amount eaten (g, optional)','30']]) {
+    const card=history.locator('article').filter({hasText:note}); await expect(card).toHaveCount(1);
+    await eventAction(card,'Edit');
+    const dialog=page.locator('.baby-care__capture'), input=dialog.getByLabel(field), group=input.locator('..').locator('..').locator('.baby-care__suggestions');
+    await expect(input).toHaveValue(expected);
+    const selected=group.getByRole('button',{name:expected,exact:true}); await expect(selected).toBeVisible(); await expect(selected).toHaveAttribute('aria-pressed','true');
+    const other=group.locator('button:visible').filter({hasNotText:new RegExp(`^${expected}$`)}).first();
+    await expect(other).toHaveAttribute('aria-pressed','false');
+    const style=async node=>node.evaluate(el=>({border:getComputedStyle(el).borderColor,background:getComputedStyle(el).backgroundColor}));
+    expect(await style(selected)).not.toEqual(await style(other));
+    const value=(await other.textContent()).trim(); await input.fill(value); await expect(other).toHaveAttribute('aria-pressed','true'); await expect(selected).toHaveAttribute('aria-pressed','false');
+    await input.fill('7'); await expect(group.locator('[aria-pressed="true"]')).toHaveCount(0);
+    await input.fill(''); await expect(group.locator('[aria-pressed="true"]')).toHaveCount(0);
+    await input.fill('0'); await expect(group.getByRole('button',{name:'0',exact:true})).toHaveAttribute('aria-pressed','true');
+    const refreshed=page.waitForResponse(response=>response.url().includes('/suggestions?') && response.status()===200);
+    await page.clock.fastForward(30000); await refreshed; await expect(input).toHaveValue('0'); await expect(group.getByRole('button',{name:'0',exact:true})).toHaveAttribute('aria-pressed','true');
+    await page.setViewportSize({width:320,height:900}); await expect(input).toHaveValue('0');
+    await page.setViewportSize({width:1280,height:900}); await expect(input).toHaveValue('0');
+    page.once('dialog',prompt=>prompt.accept()); await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
+    await eventAction(card,'Edit'); await expect(input).toHaveValue(expected); await expect(selected).toHaveAttribute('aria-pressed','true');
+    await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
+  }
 });

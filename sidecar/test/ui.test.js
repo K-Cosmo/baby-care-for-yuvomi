@@ -15,7 +15,9 @@ class NodeFixture {
   setAttribute(name, value) { this.attributes[name] = String(value); }
   getAttribute(name) { return this.attributes[name]; }
   addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
-  async fire(name, event = {}) { for (const callback of this.listeners[name] ?? []) await callback({ preventDefault() {}, ...event }); }
+  async fire(name, event = {}) { for (const callback of this.listeners[name] ?? []) await callback({ preventDefault() {}, stopPropagation() {}, ...event }); }
+  click() { void this.fire('click'); }
+  dispatchEvent(event) { void this.fire(event.type, event); return true; }
   focus() { globalThis.document.activeElement = this; } scrollIntoView() {} reset() {} showModal() { this.open = true; } close() { this.open = false; }
   contains(node) { return all(this).includes(node); }
   hasChildNodes() { return this.children.length > 0; }
@@ -98,8 +100,8 @@ test('weekly line charts retain exact values and distinguish missing and zero da
     assert.equal(all(chart).filter(node => node.className === 'baby-care__line-targets').length, 0);
     const ring = all(panel('statistics')).find(node => node.className === 'baby-care__side-counts');
     assert.ok(all(ring).some(node => node.className === 'baby-care__side-ring'));
-    assert.equal(all(ring).find(node => node.className === 'baby-care__side-ring').getAttribute('aria-label'), 'total: 28');
-    assert.match(ring.textContent, /left: 7 · 25%.*right: 7 · 25%.*both: 7 · 25%.*unknown: 7 · 25%/);
+    assert.equal(all(ring).find(node => node.className === 'baby-care__side-ring').getAttribute('aria-label'), 'sideAssignments: 28');
+    assert.match(ring.textContent, /left: 14 · 50%.*right: 14 · 50%.*unknown: 7/);
     const foodChart = all(panel('statistics')).filter(node => node.className === 'baby-care__week-comparison')[1];
     assert.match(foodChart.textContent, /0\.0001\sg/);
     assert.ok(all(foodChart).some(node => node.tag === 'details'), 'exact values use a native disclosure');
@@ -710,4 +712,160 @@ test('empty profile state hides capture and does not offer read-only users profi
     assert.equal(capture.hidden, true); assert.equal(notice.hidden, false); assert.equal(notice.textContent, 'noChildRead');
     assert.equal(nodes.find(node => node.className === 'baby-care__tabs').hidden, true);
   } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
+});
+
+test('today sleep history combines derived intervals with recorded cards and current wake needs a known end', async () => {
+  const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
+  const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
+  let source = await readFile(sourceUrl, 'utf8');
+  source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
+    .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
+    .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  const now = Date.now(), at = delta => new Date(now + delta * 60000).toISOString();
+  const sleeps = [{ id: 'one', childId: 1, revision: 1, type: 'sleep', startedAt: at(-180), endedAt: at(-120), details: {}, notes: '' }, { id: 'two', childId: 1, revision: 1, type: 'sleep', startedAt: at(-60), endedAt: at(-30), details: {}, notes: '' }];
+  let active = false, lastEnd = at(-30);
+  globalThis.fetch = async path => {
+    if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { id: 101, displayName: 'Synthetic child' } }] });
+    if (path.includes('/statistics?')) return Response.json({ asOf: at(0), lastSleepEndAt: lastEnd, activeSleep: active, latestMealAt: null, days: [{ from: at(-300), to: at(300), diapers: { total: 0 }, sleep: { completedCount: 2, completedMs: 5400000, ongoingMs: 0, timeline: { complete: true, segments: [{ kind: 'wake', from: at(-120), to: at(-60) }] } } }] });
+    if (path.includes('/events/latest?') || path.includes('/events?')) return Response.json({ events: sleeps, next: null, sleepNeighbors: [] });
+    return Response.json({ events: [] });
+  };
+  const controller = new AbortController();
+  try {
+    const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    const root = new NodeFixture('root'); await render(root, { signal: controller.signal });
+    const sleep = all(root).find(node => node.id === 'baby-panel-sleep');
+    const history = sleep.children.find(node => node.children[0]?.textContent === 'todayHistory');
+    const cards = all(history).filter(node => node.tag === 'article');
+    assert.deepEqual(cards.map(card => card.className), ['baby-care__event baby-care__sleep', 'baby-care__event baby-care__wake', 'baby-care__event baby-care__sleep']);
+    assert.equal(all(cards[1]).filter(node => node.tag === 'button').length, 0);
+    assert.match(cards[1].textContent, /wakePhase.*calculated/);
+    assert.ok(all(root).some(node => node.dataset.wakeStart === lastEnd));
+    const timerNotice = all(sleep).find(node => node.tag === 'p' && node.textContent === 'nothingActive');
+    assert.equal(timerNotice.parent.hidden, true, 'known current wake hides only the empty-timer notice');
+    active = true; await all(root).find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    assert.equal(all(root).some(node => node.dataset.wakeStart), false);
+    active = false; lastEnd = null; await all(root).find(node => node.tag === 'button' && node.textContent === 'retry').fire('click');
+    assert.equal(all(root).some(node => node.dataset.wakeStart), false);
+    assert.equal(all(sleep).find(node => node.tag === 'p' && node.textContent === 'nothingActive').parent.hidden, false);
+  } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
+});
+
+test('suggestion choices change only their fields and are isolated after a child switch', async () => {
+  const originalDocument = globalThis.document, originalWindow = globalThis.window, originalFetch = globalThis.fetch;
+  const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
+  let source = await readFile(sourceUrl, 'utf8');
+  source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
+    .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
+    .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
+  globalThis.document = { createElement: tag => new NodeFixture(tag), createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  let writes = 0;
+  globalThis.fetch = async (path, options = {}) => {
+    if (options.method && options.method !== 'GET') writes++;
+    if (path.endsWith('/csrf')) return Response.json({ userId: 1, token: 'test', access: 'write', admin: true });
+    if (path.endsWith('/children')) return Response.json({ children: [{ id: 1, yuvomiUserId: 101, member: { displayName: 'First' } }, { id: 2, yuvomiUserId: 102, member: { displayName: 'Second' } }] });
+    if (path.includes('/suggestions?')) return Response.json(path.includes('childId=1') ? { bottleMl: [120], foodNames: ['Pear'], foodGrams: [30] } : { bottleMl: [60], foodNames: ['Apple'], foodGrams: [0] });
+    return Response.json({ events: [], next: null, sleepNeighbors: [] });
+  };
+  const controller = new AbortController();
+  try {
+    const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    const root = new NodeFixture('root'); await render(root, { signal: controller.signal });
+    const action = text => all(root).find(node => node.tag === 'button' && node.textContent === text);
+    await action('complementary_food').fire('click');
+    const foodField = all(root).find(node => node.className === 'baby-care__field baby-care__field--foodName');
+    const gramsField = all(root).find(node => node.className === 'baby-care__field baby-care__field--foodGrams');
+    const food = all(foodField).find(node => node.tag === 'input'), grams = all(gramsField).find(node => node.tag === 'input');
+    await food.fire('focus'); assert.equal(food.getAttribute('aria-expanded'), 'true');
+    food.value = 'pe'; await food.fire('input'); assert.ok(all(root).find(node => node.getAttribute('role') === 'option' && node.textContent === 'Pear'));
+    await food.fire('keydown', { key: 'ArrowDown' }); assert.equal(food.getAttribute('aria-activedescendant'), 'baby-care-food-option-0');
+    await food.fire('keydown', { key: 'Escape' }); assert.equal(food.getAttribute('aria-expanded'), 'false'); assert.equal(food.value, 'pe');
+    await food.fire('focus'); food.value = 'pe'; await food.fire('input');
+    await all(root).find(node => node.getAttribute('role') === 'option' && node.textContent === 'Pear').fire('click'); assert.equal(food.value, 'Pear'); assert.equal(grams.value, '');
+    assert.equal(food.getAttribute('aria-expanded'), 'false');
+    await action('30').fire('click'); assert.equal(food.value, 'Pear'); assert.equal(grams.value, '30'); assert.equal(writes, 0);
+    const selector = all(root).find(node => node.className === 'form-input baby-care__profile-select'); selector.value = '2'; await selector.fire('change');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(all(root).some(node => node.tag === 'button' && node.textContent === 'Pear'), false);
+    await food.fire('focus'); assert.ok(all(root).find(node => node.getAttribute('role') === 'option' && node.textContent === 'Apple')); assert.ok(action('0')); assert.equal(writes, 0);
+  } finally { controller.abort(); globalThis.document = originalDocument; globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
+});
+
+test('quantity suggestions reflect edited drafts, reset, refresh, resize and child selection', async () => {
+  const saved = { document: globalThis.document, window: globalThis.window, fetch: globalThis.fetch, ResizeObserver: globalThis.ResizeObserver, getComputedStyle: globalThis.getComputedStyle };
+  const sourceUrl = new URL('../../modules/baby-care/index.js', import.meta.url);
+  let source = await readFile(sourceUrl, 'utf8');
+  source = source.replace("import { getFormatLocale, getLocale, t } from '/i18n.js';", "const getFormatLocale = () => 'en'; const getLocale = () => 'en'; const t = key => key.split('.').at(-1);")
+    .replace("'./time.js'", JSON.stringify(new URL('./time.js', sourceUrl).href))
+    .replace("'./summary.js'", JSON.stringify(new URL('./summary.js', sourceUrl).href));
+  let resize;
+  globalThis.ResizeObserver = class { constructor(cb) { resize = cb; } observe() {} disconnect() {} };
+  globalThis.getComputedStyle = () => ({ columnGap: '0px' });
+  globalThis.document = { createElement: tag => {
+    const node = new NodeFixture(tag);
+    if (tag === 'input') Object.defineProperty(node, 'value', { get() { return this._value ?? ''; }, set(v) { this._value = String(v); } });
+    node.getBoundingClientRect = () => ({ width: 44 });
+    if (tag === 'form') node.reset = () => { for (const child of all(node)) if (child.tag === 'input') child.value = ''; };
+    return node;
+  }, createElementNS: (_, tag) => new NodeFixture(tag), createTextNode: text => new NodeFixture('#text', text), addEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { href: 'https://test.example/baby', pathname: '/baby' } };
+  const now = new Date().toISOString();
+  const rows = [
+    { id:'b', childId:1, revision:1, type:'bottle', startedAt:now, endedAt:null, details:{ml:120}, notes:'' },
+    { id:'f', childId:1, revision:1, type:'complementary_food', startedAt:now, endedAt:null, details:{food:'Pear',grams:30}, notes:'' },
+  ];
+  let values = { bottleMl:[120,90,0,180], foodNames:['Pear'], foodGrams:[30,60,0,80] }, writes = 0;
+  globalThis.fetch = async (path, options = {}) => {
+    if (options.method && options.method !== 'GET') writes++;
+    if (path.endsWith('/csrf')) return Response.json({ userId:1, token:'test', access:'write', admin:true });
+    if (path.endsWith('/children')) return Response.json({ children:[{id:1,yuvomiUserId:101,member:{displayName:'One'}},{id:2,yuvomiUserId:102,member:{displayName:'Two'}}] });
+    if (path.includes('/suggestions?')) return Response.json(path.includes('childId=2') ? {bottleMl:[77],foodNames:[],foodGrams:[5]} : values);
+    if (path.includes('/events/active?')) return Response.json({events:[]});
+    if (path.includes('/events/latest?') || path.includes('/events?')) return Response.json({events:path.includes('childId=2') ? [] : rows,next:null,sleepNeighbors:[]});
+    return Response.json({});
+  };
+  const controller = new AbortController();
+  try {
+    const { render } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    const root = new NodeFixture('root'); await render(root, { signal:controller.signal });
+    const field = name => all(root).find(node => node.className === `baby-care__field baby-care__field--${name}`);
+    const group = name => field(name).parent.children.find(node => node.className === 'baby-care__suggestions');
+    const input = name => all(field(name)).find(node => node.tag === 'input');
+    const edit = type => all(root).find(node => node.tag === 'button' && node.getAttribute('aria-label') === `edit: ${type}`);
+    const assertSelection = (name, value, pressed) => {
+      assert.equal(input(name).value,value);
+      assert.deepEqual(group(name).children.map(button => [button.textContent,button.getAttribute('aria-pressed'),!!button.hidden]),pressed);
+    };
+    for (const [type,name,chosen,other,allValues] of [['bottle','volume','120','90',['120','90','0','180']],['Pear','foodGrams','30','60',['30','60','0','80']]]) {
+      await edit(type).fire('click');
+      assertSelection(name,chosen,allValues.map(v=>[v,String(v===chosen),false]));
+      input(name).value=other; await input(name).fire('input'); assertSelection(name,other,allValues.map(v=>[v,String(v===other),false]));
+      input(name).value='7'; await input(name).fire('input'); assertSelection(name,'7',allValues.map(v=>[v,'false',false]));
+      input(name).value=''; await input(name).fire('input'); assertSelection(name,'',allValues.map(v=>[v,'false',false]));
+      input(name).value='0'; await input(name).fire('input'); assertSelection(name,'0',allValues.map(v=>[v,String(v==='0'),false]));
+      await all(root).find(node=>node.tag==='button' && node.textContent==='cancel').fire('click');
+      const newAction = type === 'bottle' ? 'bottle' : 'complementary_food';
+      await all(root).find(node=>node.tag==='button' && node.textContent===newAction).fire('click');
+      assertSelection(name,'',allValues.map(v=>[v,'false',false]));
+      await all(root).find(node=>node.tag==='button' && node.textContent==='cancel').fire('click');
+      await edit(type).fire('click'); assertSelection(name,chosen,allValues.map(v=>[v,String(v===chosen),false]));
+      input(name).value=other; await input(name).fire('input');
+      values = type==='bottle' ? {...values,bottleMl:[90,120,0,180]} : {...values,foodGrams:[60,30,0,80]};
+      await all(root).find(node=>node.tag==='button' && node.textContent==='retry').fire('click');
+      assert.equal(input(name).value,other); assert.equal(group(name).children[0].getAttribute('aria-pressed'),'true');
+      field(name).parent.clientWidth=44; resize();
+      assert.equal(group(name).children[0].hidden,false); assert.equal(group(name).children[1].hidden,true);
+      input(name).value=chosen; await input(name).fire('input');
+      assert.ok(group(name).children.every(button=>button.getAttribute('aria-pressed')==='false'), 'hidden matching value is not marked selected');
+      field(name).parent.clientWidth=400; resize(); assert.equal(group(name).children[1].getAttribute('aria-pressed'),'true');
+      await all(root).find(node=>node.tag==='button' && node.textContent==='cancel').fire('click');
+    }
+    const selector=all(root).find(node=>node.className==='form-input baby-care__profile-select'); selector.value='2'; await selector.fire('change'); await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(group('volume').children.map(button=>button.textContent),['77']); assert.deepEqual(group('foodGrams').children.map(button=>button.textContent),['5']);
+    assert.equal(writes,0);
+  } finally { controller.abort(); for (const [name,value] of Object.entries(saved)) { if (value === undefined) delete globalThis[name]; else globalThis[name]=value; } }
 });

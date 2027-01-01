@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summarize, orderedEvents, lineSegments, formatFoodAmount, chartScale } from '../../modules/baby-care/summary.js';
+import { summarize, orderedEvents, lineSegments, formatFoodAmount, chartScale, breastSides } from '../../modules/baby-care/summary.js';
+
+test('breast-side assignments count both on each side and exclude unknown from the denominator', () => {
+  const day = (left, right, both, unknown) => ({ breastfeeding: { sides: { left, right, both, unknown } } });
+  assert.deepEqual(breastSides([]), { left: 0, right: 0, total: 0, unknown: 0 });
+  assert.deepEqual(breastSides([day(2, 0, 0, 0)]), { left: 2, right: 0, total: 2, unknown: 0 });
+  assert.deepEqual(breastSides([day(0, 2, 0, 0)]), { left: 0, right: 2, total: 2, unknown: 0 });
+  assert.deepEqual(breastSides([day(0, 0, 3, 0)]), { left: 3, right: 3, total: 6, unknown: 0 });
+  assert.deepEqual(breastSides([day(3, 2, 3, 2)]), { left: 6, right: 5, total: 11, unknown: 2 });
+  assert.deepEqual(breastSides([day(0, 0, 0, 4)]), { left: 0, right: 0, total: 0, unknown: 4 });
+});
 
 test('historical quantities retain their shortest stored decimal representation in DE and EN', () => {
   for (const [locale, unknown, expected] of [
