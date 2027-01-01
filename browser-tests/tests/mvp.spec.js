@@ -184,8 +184,16 @@ test('login, module navigation and all six tabs', async ({ page }) => {
   await page.locator('#password').fill(password);
   await page.locator('#auth-form').getByRole('button', { name: /sign in|log in/i }).click();
   await expect(page).not.toHaveURL(/\/login/);
+  // The fresh Yuvomi account has an onboarding dialog; complete it before leaving its dashboard.
+  const onboarding = page.locator('.onboarding-overlay[role="dialog"]');
+  await expect(onboarding).toBeVisible();
+  await expect(page.locator('.nav-sidebar')).toHaveAttribute('inert', '');
+  await onboarding.getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect(onboarding).toBeHidden();
+  await expect(page.locator('#main-content .page-transition')).not.toHaveAttribute('inert');
   await page.locator('.nav-sidebar').getByRole('link', { name: 'Baby Care', exact: true }).click();
   await expect(page).toHaveURL(/\/m\/baby-care$/);
+  await expect(page.locator('#main-content .page-transition')).not.toHaveAttribute('inert');
   for (const name of ['Overview', 'Nutrition', 'Sleep', 'Diapers', historyTabName, 'Statistics']) {
     const panel = await tab(page, name); await expect(panel).toBeVisible();
   }
