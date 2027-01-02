@@ -84,6 +84,10 @@ test('profile writes require valid upstream membership and household authorizati
     assert.equal((await call('/events/active?childId=9')).code, 404);
     assert.equal((await call('/events/active?childId=1&childId=2')).code, 400);
     assert.equal((await call('/events/active?childId=garbage')).code, 400);
+    assert.equal((await call('/suggestions')).code, 400);
+    assert.equal((await call('/suggestions?childId=999')).code, 404);
+    assert.equal((await call('/suggestions?childId=1&childId=2')).code, 400);
+    assert.deepEqual((await call('/suggestions?childId=1')).body, { bottleMl: [], foodNames: [], foodGrams: [] });
     for (const path of ['/events/latest', '/events?from=2020-01-01T00:00:00Z&to=2020-01-02T00:00:00Z', '/statistics?boundary=2020-01-01T00:00:00Z&boundary=2020-01-02T00:00:00Z']) {
       assert.equal((await call(path)).code, 400, `${path} requires a child ID`);
       assert.equal((await call(path + (path.includes('?') ? '&' : '?') + 'childId=999')).code, 404, `${path} rejects an unknown child`);
@@ -114,9 +118,59 @@ test('profile writes require valid upstream membership and household authorizati
     assert.equal((await call('/children','POST',{ yuvomiUserId: 101 },token,cookie)).code, 403);
     assert.equal((await call('/members')).code, 403);
     assert.equal((await call('/events/active?childId=1')).code, 200);
+    assert.equal((await call('/suggestions?childId=1')).code, 200);
     level = 'none';
-    for (const path of ['/children', '/members', '/events/active?childId=1', '/events/latest?childId=1', '/events?childId=1&from=2020-01-01T00:00:00Z&to=2020-01-02T00:00:00Z', '/statistics?childId=1&boundary=2020-01-01T00:00:00Z&boundary=2020-01-02T00:00:00Z']) assert.equal((await call(path)).code, 403);
+    for (const path of ['/children', '/members', '/suggestions?childId=1', '/events/active?childId=1', '/events/latest?childId=1', '/events?childId=1&from=2020-01-01T00:00:00Z&to=2020-01-02T00:00:00Z', '/statistics?childId=1&boundary=2020-01-01T00:00:00Z&boundary=2020-01-02T00:00:00Z']) assert.equal((await call(path)).code, 403);
     level = 'write'; admin = false;
     assert.equal((await call('/children','DELETE',{ childId: 1 },token,cookie)).code, 403);
   } finally { app.emit('close'); }
+});
+
+test('suggestions rank recent saved values per child, preserve zero and normalize names', () => {
+  const db = openStore(':memory:', { now: clock });
+  try {
+    const a = db.createChild(101), b = db.createChild(102);
+    const add = (n, childId, type, startedAt, details) => db.create({ ...event(n, childId), type, startedAt, endedAt: null, details }, 1);
+    add(1, a.id, 'bottle', '2026-12-03T12:00:00Z', { ml: 0 });
+    add(2, a.id, 'bottle', '2026-12-04T12:00:00Z', { ml: 120 });
+    add(3, a.id, 'bottle', '2026-12-05T12:00:00Z', { ml: 120 });
+    add(4, a.id, 'bottle', '2026-12-02T11:59:59Z', { ml: 999 });
+    add(5, b.id, 'bottle', '2026-12-31T12:00:00Z', { ml: 77 });
+    add(6, a.id, 'complementary_food', '2026-12-30T12:00:00Z', { food: ' Apple   sauce ', grams: 0 });
+    const last = add(7, a.id, 'complementary_food', '2026-12-31T12:00:00Z', { food: 'apple sauce' });
+    assert.deepEqual(db.suggestions(a.id), { bottleMl: [120, 0], foodNames: ['apple sauce'], foodGrams: [0] });
+    assert.deepEqual(db.suggestions(b.id), { bottleMl: [77], foodNames: [], foodGrams: [] });
+    db.remove(a.id, last.id, last.revision);
+    assert.deepEqual(db.suggestions(a.id).foodNames, ['Apple sauce']);
+  } finally { db.close(); }
+});
+
+test('suggestion cutoff, tie breaks, limit and corrections use only valid current values', () => {
+  const db = openStore(':memory:', { now: clock });
+  try {
+    const child = db.createChild(101);
+    const add = (n, date, details) => db.create({ ...event(n, child.id), type: 'bottle', startedAt: date, endedAt: null, details }, 1);
+    const boundary = add(10, '2026-12-02T12:00:00Z', { ml: 0 });
+    add(11, '2026-12-02T11:59:59Z', { ml: 999 });
+    const same = '2026-12-31T12:00:00Z';
+    for (let i = 1; i <= 6; i++) add(11 + i, same, { ml: i * 10 });
+    assert.deepEqual(db.suggestions(child.id).bottleMl, [10, 20, 30, 40, 50]);
+    db.update(child.id, boundary.id, boundary.revision, { id: boundary.id, childId: child.id, type: 'bottle', startedAt: same, endedAt: null, details: { ml: 50 }, notes: '' });
+    assert.deepEqual(db.suggestions(child.id).bottleMl, [50, 10, 20, 30, 40]);
+  } finally { db.close(); }
+});
+
+test('historical fractional quantities are not suggested and missing grams stay unknown', () => {
+  const dir = mkdtempSync(join(process.cwd(), '.children-test-')), path = join(dir, 'data.sqlite');
+  let db = openStore(path, { now: clock });
+  try {
+    const child = db.createChild(101);
+    const bottle = { ...event(101, child.id), type: 'bottle', startedAt: '2026-12-30T12:00:00Z', endedAt: null, details: { ml: 100 } };
+    const food = { ...event(102, child.id), type: 'complementary_food', startedAt: '2026-12-30T13:00:00Z', endedAt: null, details: { food: 'Pear', grams: 20 } };
+    db.create(bottle, 1); db.create(food, 1); db.close(); db = null;
+    const raw = new DatabaseSync(path);
+    try { raw.prepare('UPDATE events SET details=? WHERE id=?').run(JSON.stringify({ ml: 100.5 }), bottle.id); raw.prepare('UPDATE events SET details=? WHERE id=?').run(JSON.stringify({ food: 'Pear', grams: 20.25 }), food.id); } finally { raw.close(); }
+    db = openStore(path, { now: clock });
+    assert.deepEqual(db.suggestions(child.id), { bottleMl: [], foodNames: ['Pear'], foodGrams: [] });
+  } finally { db?.close(); rmSync(dir, { recursive: true, force: true }); }
 });

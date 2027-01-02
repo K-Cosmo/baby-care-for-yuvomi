@@ -1,3 +1,10 @@
+// "Both" records one assignment to each side, without changing event counts.
+export function breastSides(days) {
+  const counts = { left: 0, right: 0, both: 0, unknown: 0 };
+  for (const day of days) for (const side of Object.keys(counts)) counts[side] += day.breastfeeding.sides[side];
+  return { left: counts.left + counts.both, right: counts.right + counts.both, total: counts.left + counts.right + 2 * counts.both, unknown: counts.unknown };
+}
+
 // Totals describe recorded entries only; sleep is clipped to the selected local day.
 export function orderedEvents(events) {
   const unique = new Map();

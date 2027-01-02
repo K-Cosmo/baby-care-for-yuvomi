@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { contrastRatio, relativeLuminance } from '../color-contrast.js';
+import { visualEvents } from '../fixtures/visual-data.js';
 
 // Synthetic fixture expectations are independently calculated in visual-fixture.test.js.
 const expected = { bottle: [342,394,360,498,450,502,454], food: [51,65,79,null,48,121,85], diapers: [5,6,7,8,9,5,6], sleep: [215,270,300,305,270,280,295] };
@@ -22,16 +23,26 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
   const candidate = process.env.BABY_CARE_VISUAL_CANDIDATE || '';
   if (!/^[a-f0-9]{64}$/.test(candidate)) throw Error('Missing candidate identity');
   await mkdir(output, { recursive: true, mode: 0o700 });
-  const assets = Object.fromEntries(await Promise.all(['index.js','style.css','summary.js','time.js'].map(async name => [name, digest(await readFile(`modules/baby-care/${name}`))])));
+  const assets = Object.fromEntries(await Promise.all(['index.js','style.css','summary.js','time.js','locales/de.json','locales/en.json'].map(async name => [name, digest(await readFile(`modules/baby-care/${name}`))])));
   const fixtureHashes = Object.fromEntries(await Promise.all(['browser-tests/fixtures/preview-week.js','browser-tests/fixtures/visual-data.js','browser-tests/seed-visual.js','browser-tests/visual-clock.js'].map(async name => [name,digest(await readFile(name))])));
   const captures = [], checks = [], issues = [], responses = [], errors = [], geometryFailures = [];
-  const ux3Only = process.env.BABY_CARE_UX3_VISUAL === '1';
+  const quantityOnly = process.env.BABY_CARE_UX4_QUANTITY_ONLY === '1';
+  const ux4Only = process.env.BABY_CARE_UX4_VISUAL === '1';
+  const ux3Only = process.env.BABY_CARE_UX3_VISUAL === '1' || ux4Only;
   const periodOnly = process.env.BABY_CARE_UX3_PERIOD_ONLY === '1';
   const checkGeometry = (condition, detail) => { if (!condition) geometryFailures.push(detail); };
   let sequence = 0;
   const take = async (page, config, view, state) => {
+    if (quantityOnly && !view.startsWith('quantity-')) return;
     if (periodOnly && view !== 'period' && !(view === 'statistics' && state === 'calendar')) return;
-    if (ux3Only && !view.startsWith('statistics-') && view !== 'statistics' && view !== 'child-selector' && view !== 'period') return;
+    if (ux4Only) {
+      const keep = view === 'child-selector' && state === 'closed' || view === 'capture' ||
+        view === 'dialog-2' && state === 'suggestions' || view === 'dialog-3' && ['meal-open','meal-filtered','suggestions','no-suggestions'].includes(state) ||
+        view === 'sleep' && ['entries','current-awake'].includes(state) || view === 'statistics-nutrition' && state === 'side-ring' ||
+        view === 'statistics-sleep' && state === 'timeline' || /^statistics-(bottle|food|sleep|diapers)$/.test(view) && state.startsWith('tooltip-');
+      if (!keep) return;
+    }
+    if (ux3Only && !ux4Only && !view.startsWith('statistics-') && view !== 'statistics' && view !== 'child-selector' && view !== 'period') return;
     const name = `${String(++sequence).padStart(3,'0')}-${config.locale}-${config.theme}-${config.width}-${view}-${state}.png`;
     const data = periodOnly ? await page.locator('.baby-care__statistics-controls').first().screenshot({ path: join(output, name), animations: 'disabled' }) : await page.screenshot({ path: join(output, name), animations: 'disabled', fullPage: false });
     captures.push({ name, view, state, locale: config.locale, theme: config.theme, viewport: { width: config.width, height: 900 }, width: data.readUInt32BE(16), height: data.readUInt32BE(20), sha256: digest(data) });
@@ -65,8 +76,8 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
       const tasks = [], sidecarTimes = [];
       page.on('response', response => {
         const path = new URL(response.url()).pathname;
-        const match = path.match(/^\/api\/v1\/modules\/assets\/baby-care\/(index\.js|style\.css|summary\.js|time\.js)$/);
-        if (match) tasks.push((async () => { const status=response.status(), body=status===200?await response.body():null; responses.push({url:response.url(),method:response.request().method(),name:match[1],status,sha256:body===null?null:digest(body),bytes:body?.length??null,contentLength:response.headers()['content-length']??null,cacheControl:response.headers()['cache-control']??null,serviceWorker:response.fromServiceWorker()}); })());
+        const match = path.match(/^\/api\/v1\/modules\/assets\/baby-care\/(index\.js|style\.css|summary\.js|time\.js|locales\/(?:de|en)\.json)$/);
+        if (match) tasks.push((async () => { const status=response.status(), body=status===200?await response.body():null; responses.push({url:response.url(),method:response.request().method(),name:match[1],status,sha256:body===null?null:digest(body),bytes:body?.length??null,contentLength:response.headers()['content-length']??null,cacheControl:response.headers()['cache-control']??null,etag:response.headers()['etag']??null,lastModified:response.headers()['last-modified']??null,serviceWorker:response.fromServiceWorker()}); })());
         if (path === '/api/extensions/baby-care/statistics' && response.status() === 200) tasks.push((async () => { sidecarTimes.push((await response.json()).asOf); })());
       });
       await page.goto('/m/baby-care');
@@ -82,9 +93,44 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
       expect(await page.evaluate(() => new Date().toISOString())).toBe(reference);
       expect(await page.evaluate(() => new Promise(resolve => { const timer = setInterval(() => { clearInterval(timer); resolve(new Date().toISOString()); }, 0); }))).toBe(reference);
       const changeTab = async index => { await page.getByRole('tab',{name:n.tabs[index],exact:true}).click(); const panel = page.getByRole('tabpanel',{name:n.tabs[index],exact:true}); await expect(panel).toBeVisible(); return panel; };
+      if (quantityOnly) {
+        const fixture = visualEvents(1);
+        const nutrition = await changeTab(1);
+        for (const [type, field, amount] of [['bottle','volume','90'],['complementary_food','foodGrams','35']]) {
+          const entry = fixture.find(event => event.type === type && String(event.details[type === 'bottle' ? 'ml' : 'grams']) === amount && event.startedAt.startsWith('2027-01-04'));
+          expect(entry).toBeTruthy();
+          const card = nutrition.locator(`.baby-care__event[data-event-id="${entry.id}"]`); await expect(card).toHaveCount(1);
+          await card.getByRole('button',{name:new RegExp(`^${n.edit}`)}).click();
+          const dialog=page.locator('.baby-care__capture'), input=dialog.locator(`.baby-care__field--${field} input`), group=input.locator('..').locator('..').locator('.baby-care__suggestions');
+          const selected=group.getByRole('button',{name:amount,exact:true}); await expect(input).toHaveValue(amount); await expect(selected).toBeVisible(); await expect(selected).toHaveAttribute('aria-pressed','true');
+          const other=group.locator('button:visible').filter({hasNotText:new RegExp(`^${amount}$`)}).first(); await expect(other).toHaveAttribute('aria-pressed','false');
+          const style=button=>button.evaluate(node=>({border:getComputedStyle(node).borderColor,background:getComputedStyle(node).backgroundColor}));
+          expect(await style(selected)).not.toEqual(await style(other));
+          await take(page,config,`quantity-${type.replaceAll('_','-')}`,'edit-selected');
+          const next=(await other.textContent()).trim(); await input.fill(next); await expect(input).toHaveValue(next); await expect(other).toHaveAttribute('aria-pressed','true'); await expect(selected).toHaveAttribute('aria-pressed','false');
+          await take(page,config,`quantity-${type.replaceAll('_','-')}`,'manual-change');
+          const discard=page.waitForEvent('dialog').then(prompt=>prompt.accept()); await dialog.getByRole('button',{name:n.cancel,exact:true}).click(); await discard;
+          await expect(dialog).toBeHidden();
+          checks.push(`${config.locale}/${config.theme}/${config.width}: ${type} edit selection, manual change and visual state`);
+        }
+        expect(await page.evaluate(()=>window.__visualCsp)).toEqual([]); await Promise.all(tasks);
+        expect(sidecarTimes.length).toBeGreaterThan(0); expect(sidecarTimes.every(time=>time===reference)).toBe(true);
+        continue;
+      }
       let panel = await changeTab(0);
       await expect(panel.locator('article').first()).toBeVisible();
       const actions=page.locator('.baby-care__actions button');
+      if (ux4Only) {
+        const zone = page.locator('.baby-care__capture-zone');
+        const surface = await zone.evaluate(node => ({ background:getComputedStyle(node).backgroundColor, border:getComputedStyle(node).borderStyle }));
+        expect(surface.background).toBe('rgba(0, 0, 0, 0)'); expect(surface.border).toBe('none');
+        const card = zone.locator('.baby-care__actions'); await expect(card).toBeVisible();
+        expect(await card.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+        await expect(zone.locator('h2')).not.toBeHidden(); await expect(card.locator('h2')).toHaveCount(0);
+        const selector = page.getByLabel(config.locale === 'de' ? 'Kind auswählen' : 'Select child');
+        await expect(page.locator('.baby-care__profile-avatar')).toBeVisible(); await expect(page.locator('.baby-care__profile-chevron')).toBeVisible();
+        await expect(selector).toBeVisible(); await take(page,config,'capture','actions');
+      }
       const contextInfo = `${config.width}×900 ${config.locale}/${config.theme}`;
       await expect(actions, `${contextInfo}: six capture actions`).toHaveCount(6);
       const actionBoxes=await actions.evaluateAll(nodes=>nodes.map(node=>{
@@ -209,12 +255,50 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
             }
           }
           const graph=chart.locator('..'), readout=chart.locator('.baby-care__chart-tooltip');
+          const exactValue = day => {
+            const value=expected[series][day];
+            if(series==='sleep') { const fmt=unit=>new Intl.NumberFormat(config.locale,{style:'unit',unit,unitDisplay:'short'}); return [Math.floor(value/60)?fmt('hour').format(Math.floor(value/60)):'',value%60?fmt('minute').format(value%60):''].filter(Boolean).join(' '); }
+            if(series==='diapers') return `${value} ${config.locale==='de'?'Windeln':'Diapers'}`;
+            return `${value}\u00a0${series==='bottle'?'ml':'g'}`;
+          };
+          const assertPoint = async day => { await expect(readout.locator('.baby-care__tooltip-value')).toHaveText(exactValue(day)); await expect(readout.locator('.baby-care__tooltip-date')).not.toBeEmpty(); };
           await expect(graph.locator('.baby-care__line-labels > .baby-care__weekday')).toHaveCount(7);
-          const point=points.first(), text=await point.getAttribute('aria-label'); await point.focus(); await page.keyboard.press('Enter'); await expect(readout).toHaveText(text); const box=await chart.boundingBox(); await page.mouse.move(box.x + box.width / 14, box.y + box.height / 2); await expect(readout).toHaveText(text); await page.touchscreen.tap(box.x + box.width / 14, box.y + box.height / 2); await expect(readout).toHaveText(text);
+          // Pointer behavior is tested before any focus, keyboard or touch action on this chart.
+          const beforePointer = await chart.boundingBox();
+          await page.mouse.move(Math.max(0, beforePointer.x - 5), beforePointer.y + beforePointer.height / 2);
+          await expect(readout).toBeHidden();
+          for (const day of [0, 1]) {
+            const marker = markers.nth(day), position = await marker.boundingBox();
+            await page.mouse.move(position.x + position.width / 2, position.y + position.height / 2);
+            await expect(readout).toBeVisible();
+            await expect(readout.locator('.baby-care__tooltip-date')).toHaveCount(1);
+            await expect(readout.locator('.baby-care__tooltip-value')).toHaveCount(1);
+            await assertPoint(day);
+            const contrast = await readout.evaluate(node => ({ background:getComputedStyle(node).backgroundColor, date:getComputedStyle(node.querySelector('.baby-care__tooltip-date')).color, value:getComputedStyle(node.querySelector('.baby-care__tooltip-value')).color }));
+            expect(contrastRatio(contrast.date,contrast.background)).toBeGreaterThanOrEqual(4.5); expect(contrastRatio(contrast.value,contrast.background)).toBeGreaterThanOrEqual(4.5);
+            const date = new Date(Date.UTC(2026, 11, 28 + day, 12));
+            const dateText = new Intl.DateTimeFormat(config.locale, { dateStyle:'medium', timeZone:'Europe/Berlin' }).format(date);
+            await expect(readout).toContainText(dateText);
+            const value = expected[series][day];
+            if (series === 'sleep') {
+              const fmt = unit => new Intl.NumberFormat(config.locale, {style:'unit',unit,unitDisplay:'short'});
+              const duration = [Math.floor(value / 60) ? fmt('hour').format(Math.floor(value / 60)) : '', value % 60 ? fmt('minute').format(value % 60) : ''].filter(Boolean).join(' ');
+              await expect(readout).toContainText(duration);
+            } else if (series === 'diapers') await expect(readout.locator('.baby-care__tooltip-value')).toHaveText(`${value} ${config.locale === 'de' ? 'Windeln' : 'Diapers'}`);
+            else await expect(readout).toHaveText(new RegExp(`${value}\\s*${series === 'bottle' ? 'ml' : 'g'}`));
+            const outer = await chart.boundingBox(), inner = await readout.boundingBox();
+            expect(inner.x).toBeGreaterThanOrEqual(outer.x - 1); expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 1);
+            expect(inner.y).toBeGreaterThanOrEqual(outer.y - 1); expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height + 1);
+          }
+          const afterPointer = await chart.boundingBox();
+          expect(afterPointer).toEqual(beforePointer);
+          await page.mouse.move(Math.max(0, afterPointer.x - 5), afterPointer.y + afterPointer.height / 2);
+          await expect(readout).toBeHidden();
+          const point=points.first(); await point.focus(); await page.keyboard.press('Enter'); await assertPoint(0); const box=await chart.boundingBox(); await page.mouse.move(box.x + box.width / 14, box.y + box.height / 2); await assertPoint(0); await page.touchscreen.tap(box.x + box.width / 14, box.y + box.height / 2); await assertPoint(0);
           if (ux3Only) {
             await expect(chart.locator('.baby-care__line-targets, .baby-care__chart-readout')).toHaveCount(0);
             for (const [edge, target] of [['first', points.first()], ['last', points.last()]]) {
-              await target.focus(); const expectedText = await target.getAttribute('aria-label'); await expect(readout).toHaveText(expectedText);
+              await target.focus(); await assertPoint(Number(await target.getAttribute('data-day-index')));
               const outer = await chart.boundingBox(), inner = await readout.boundingBox();
               expect(inner.x).toBeGreaterThanOrEqual(outer.x - 1); expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 1);
               expect(inner.y).toBeGreaterThanOrEqual(outer.y - 1); expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height + 1);
@@ -227,12 +311,12 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
               await chart.scrollIntoViewIfNeeded();
               for (const target of [points.first(), points.last()]) {
                 const day = Number(await target.getAttribute('data-day-index'));
-                const area = await chart.boundingBox(), expectedText = await target.getAttribute('aria-label');
+                const area = await chart.boundingBox();
                 const x = area.x + area.width * (50 + 100 * day) / 700, y = area.y + area.height / 2;
                 // Move from another day: after keyboard focus, a stationary pointer must not select a different point.
                 await page.mouse.move(area.x + area.width / 2, y);
-                await page.mouse.move(x, y); await expect(readout).toHaveText(expectedText);
-                await page.touchscreen.tap(x, y); await expect(readout).toHaveText(expectedText);
+                await page.mouse.move(x, y); await assertPoint(day);
+                await page.touchscreen.tap(x, y); await assertPoint(day);
                 const tip = await readout.boundingBox();
                 expect(tip.x).toBeGreaterThanOrEqual(area.x - 1); expect(tip.x + tip.width).toBeLessThanOrEqual(area.x + area.width + 1);
                 expect(tip.y).toBeGreaterThanOrEqual(area.y - 1); expect(tip.y + tip.height).toBeLessThanOrEqual(area.y + area.height + 1);
@@ -262,8 +346,8 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
           }
           await page.setViewportSize({width:config.width,height:900});
           const plotBox=await chart.boundingBox();
-          await chart.hover({position:{x:plotBox.width/14,y:plotBox.height/2}}); await expect(readout).toHaveText(text);
-          await chart.tap({position:{x:plotBox.width/14,y:plotBox.height/2}}); await expect(readout).toHaveText(text);
+          await chart.hover({position:{x:plotBox.width/14,y:plotBox.height/2}}); await assertPoint(0);
+          await chart.tap({position:{x:plotBox.width/14,y:plotBox.height/2}}); await assertPoint(0);
           const axisTicks = await chart.locator('..').locator('..').locator('.baby-care__axis-number').count();
           expect(axisTicks).toBeGreaterThanOrEqual(2);
           await expect(chart.locator('.baby-care__line-guide')).toHaveCount(Math.max(0, axisTicks - 1));
@@ -283,9 +367,11 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
         if(index===0) {
           const ring=region.locator('.baby-care__side-ring'); await expect(ring).toBeVisible();
           expect(await ring.evaluate(node=>getComputedStyle(node).backgroundImage)).toContain('conic-gradient');
-          await expect(ring).toContainText('35'); await expect(ring).toHaveAttribute('aria-label', /35/);
-          const legend=region.locator('.baby-care__side-counts li'); await expect(legend).toHaveCount(4);
-          const colors=await legend.evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node,'::before').backgroundColor)); expect(new Set(colors).size).toBe(4);
+          await expect(ring).toContainText('36'); await expect(ring).toHaveAttribute('aria-label', /36/);
+          const legend=region.locator('.baby-care__side-counts li'); await expect(legend).toHaveCount(3);
+          await expect(legend.nth(0)).toContainText('18'); await expect(legend.nth(1)).toContainText('18');
+          await expect(region.locator('.baby-care__side-counts')).toContainText('8');
+          const colors=await legend.evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node,'::before').backgroundColor)); expect(new Set(colors).size).toBe(3);
           await ring.scrollIntoViewIfNeeded(); await take(page,config,'statistics-nutrition','side-ring');
         }
       }
@@ -308,6 +394,45 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
           await page.locator('.baby-care__actions').getByRole('button',{name:action,exact:true}).click();
           const dialog=page.locator('.baby-care__capture'); await expect(dialog).toBeVisible();
           if(index===4) await expect(dialog.getByRole('button',{name:n.start,exact:true})).toBeVisible();
+          if (ux4Only && (index === 1 || index === 2)) {
+            const groups = dialog.locator('.baby-care__suggestions:visible');
+            await expect(groups).toHaveCount(1);
+            let choice;
+            if (index === 2) {
+              const food = dialog.getByRole('combobox'); await food.focus();
+              const list = dialog.getByRole('listbox'); await expect(list).toBeVisible();
+              await take(page,config,`dialog-${index+1}`,'meal-open');
+              const before = await dialog.boundingBox(); await food.fill('Pe');
+              await expect(list.getByRole('option', {name:'Pear', exact:true})).toBeVisible();
+              await expect(list.getByRole('option', {name:'Carrot', exact:true})).toHaveCount(0);
+              await take(page,config,`dialog-${index+1}`,'meal-filtered');
+              const after = await dialog.boundingBox(); expect(after.height).toBe(before.height);
+              const bounds = await list.boundingBox(); expect(bounds.x).toBeGreaterThanOrEqual(0); expect(bounds.x+bounds.width).toBeLessThanOrEqual(config.width);
+              await food.press('ArrowDown'); await food.press('Enter'); choice = 'Pear';
+              await expect(food).toHaveValue(choice); await expect(list).toBeHidden(); await expect(dialog).toBeVisible();
+            }
+            for (const width of [320,390,768,1280]) {
+              await page.setViewportSize({width,height:900});
+              const geometry = await groups.first().evaluate(node => {
+                const box=node.getBoundingClientRect(), buttons=[...node.querySelectorAll('button')].filter(button=>getComputedStyle(button).display!=='none').map(button=>{ const r=button.getBoundingClientRect(); return {width:r.width,height:r.height,top:r.top,right:r.right,scroll:button.scrollWidth,client:button.clientWidth}; });
+                return {width:box.width,right:box.right,scroll:node.scrollWidth,client:node.clientWidth,buttons};
+              });
+              expect(geometry.scroll).toBeLessThanOrEqual(geometry.client);
+              expect(geometry.buttons.length).toBeGreaterThan(0);
+              if (geometry.width <= 304) expect(geometry.buttons.length).toBeLessThanOrEqual(3);
+              for (const button of geometry.buttons) { expect(button.width).toBeGreaterThanOrEqual(44); expect(button.height).toBeGreaterThanOrEqual(44); expect(button.scroll).toBeLessThanOrEqual(button.client); expect(button.right).toBeLessThanOrEqual(geometry.right+1); expect(Math.abs(button.top-geometry.buttons[0].top)).toBeLessThanOrEqual(1); }
+              if (width === 320 || width === 1280) await take(page,{...config,width},`dialog-${index+1}`,'suggestions');
+            }
+            await page.setViewportSize({width:config.width,height:900});
+            const first = groups.first().locator('button:visible').first(); const amount = (await first.textContent()).trim();
+            const input = index === 1 ? dialog.locator('.baby-care__field--volume input') : dialog.locator('.baby-care__field--foodGrams input');
+            await first.click(); await expect(input).toHaveValue(amount); await expect(dialog).toBeVisible();
+            if (index === 2) await expect(dialog.getByRole('combobox')).toHaveValue(choice);
+            await take(page,config,`dialog-${index+1}`,'suggestions');
+            const discard = page.waitForEvent('dialog').then(confirmation => confirmation.accept());
+            await dialog.getByRole('button',{name:n.cancel,exact:true}).click(); await discard; await expect(dialog).toBeHidden();
+            continue;
+          }
           await take(page,config,`dialog-${index+1}`,'open');
           await dialog.getByRole('button',{name:n.cancel,exact:true}).click(); await expect(dialog).toBeHidden();
         }
@@ -351,6 +476,40 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
         await deletion;
         await expect(note).toBeVisible(); checks.push(`${config.locale}/${config.width}: edit opened; delete confirmation dismissed without deletion`);
       }
+      if (ux4Only && config.width === 320) {
+        const selector = page.getByLabel('Select child', { exact:true });
+        const original = await selector.inputValue(), empty = await selector.locator('option').last().getAttribute('value');
+        expect(empty).not.toBe(original); await selector.selectOption(empty);
+        const action = page.locator('.baby-care__actions').getByRole('button', {name:'Complementary food', exact:true});
+        await expect(action).toBeEnabled(); await action.click();
+        const dialog = page.locator('.baby-care__capture'), food = dialog.getByRole('combobox');
+        await food.focus(); await expect(dialog.getByRole('listbox')).toBeHidden();
+        await expect(dialog.locator('.baby-care__suggestions:visible')).toHaveCount(0);
+        await take(page,config,'dialog-3','no-suggestions');
+        await dialog.getByRole('button',{name:'Cancel',exact:true}).click(); await selector.selectOption(original);
+      }
+      if (ux4Only && config.width === 768) {
+        const selected = await page.getByLabel('Select child', { exact:true }).inputValue();
+        const api = '/api/extensions/baby-care';
+        const csrf = await context.request.get(`${api}/csrf`); expect(csrf.status()).toBe(200);
+        const token = (await csrf.json()).token;
+        const active = await context.request.get(`${api}/events/active?childId=${selected}`); expect(active.status()).toBe(200);
+        const original = (await active.json()).events.find(event => event.type === 'sleep'); expect(original).toBeTruthy();
+        const event = { id:original.id, childId:original.childId, type:original.type, startedAt:original.startedAt, endedAt:'2027-01-04T08:45:00.000Z', details:original.details, notes:original.notes };
+        const headers = { origin:baseURL, 'x-baby-care-csrf':token };
+        const stopped = await context.request.patch(`${api}/events/${original.id}`, { headers, data:{revision:original.revision,event} }); expect(stopped.status()).toBe(200);
+        try {
+          await page.reload();
+          let selectedPanel = await changeTab(2);
+          const wake = selectedPanel.locator('.baby-care__wake').filter({ hasText:'Awake for' }); await expect(wake).toBeVisible();
+          await wake.scrollIntoViewIfNeeded(); await take(page,config,'sleep','current-awake');
+          selectedPanel = await changeTab(0); await expect(selectedPanel.locator('.baby-care__wake').filter({hasText:'Awake for'})).toBeVisible();
+        } finally {
+          const revision = (await stopped.json()).event.revision;
+          const restored = await context.request.patch(`${api}/events/${original.id}`, { headers, data:{revision,event:{...event,endedAt:null}} });
+          expect(restored.status()).toBe(200);
+        }
+      }
       expect(await page.evaluate(()=>window.__visualCsp)).toEqual([]);
       await Promise.all(tasks);
       expect(sidecarTimes.length).toBeGreaterThan(0);
@@ -361,6 +520,7 @@ test('isolated visual acceptance with deterministic synthetic data', async ({ br
   }
   expect(geometryFailures, `Responsive geometry failures:\n${geometryFailures.join('\n')}`).toEqual([]);
   expect(errors).toEqual([]);
+  if (quantityOnly) expect(captures).toHaveLength(16);
   for(const [name,hash] of Object.entries(assets)) {
     const observed=responses.filter(item=>item.name===name);
     expect(observed.some(item=>item.status===200 && item.sha256===hash && !item.serviceWorker),`missing expected ${name}: ${JSON.stringify(observed)}`).toBe(true);

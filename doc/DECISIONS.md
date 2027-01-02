@@ -20,3 +20,5 @@ Initial baseline accepted by owner on 2026-12-03 (PR #1, merge 0f8f1e4). MIT exp
 | D-013 | CHILD-0001 links household profiles to stable Yuvomi user IDs; fresh schema 3 starts empty, rejects older databases without modification and does not migrate or associate old profiles because no production installation exists. Existing module permissions apply to all profiles. | Accepted by owner |
 
 No third-party Baby Schedule code or translation is included. This project starts at independent conception, not upstream contribution.
+
+UX-0004 owner direction refines D-011: a clearly marked ongoing derived wake state may start at the latest known sleep end when no sleep timer is active. It is not a recorded or completed interval, and absence of an active timer without such an end remains insufficient evidence. Completed wake intervals continue to require both recorded boundaries.

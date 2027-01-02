@@ -71,7 +71,7 @@ export function createApp({ yuvomiUrl, fetchImpl = fetch, dataPath, allowedOrigi
     }
     if (!withinRate(req.socket?.remoteAddress ?? 'unknown')) return send(res, 429, { error: 'rate_limited' });
     const eventMatch = path.match(/^\/api\/extensions\/baby-care\/events\/([0-9a-f-]{36})$/);
-    const known = [PREFIX + '/status', PREFIX + '/csrf', PREFIX + '/children', PREFIX + '/members', PREFIX + '/events', PREFIX + '/events/active', PREFIX + '/events/latest', PREFIX + '/statistics'].includes(path) || eventMatch;
+    const known = [PREFIX + '/status', PREFIX + '/csrf', PREFIX + '/children', PREFIX + '/members', PREFIX + '/events', PREFIX + '/events/active', PREFIX + '/events/latest', PREFIX + '/statistics', PREFIX + '/suggestions'].includes(path) || eventMatch;
     if (!known) return send(res, 404, { status: 'not_found' });
     if (path === PREFIX + '/status' && req.method !== 'GET') { res.setHeader('Allow', 'GET'); return send(res, 405, { status: 'method_not_allowed' }); }
     const actor = await identity(req.headers.cookie, upstream, fetchImpl);
@@ -112,6 +112,10 @@ export function createApp({ yuvomiUrl, fetchImpl = fetch, dataPath, allowedOrigi
         if (!(await members()).some(member => member.id === child.yuvomiUserId)) throw Object.assign(new Error('inactive_child'), { code: 'inactive_child' });
         return child;
       };
+      if (path === PREFIX + '/suggestions' && req.method === 'GET') {
+        if ([...url.searchParams.keys()].some(key => key !== 'childId')) return send(res, 400, { error: 'invalid_input' });
+        return send(res, 200, store.suggestions(queryChild().id));
+      }
       if (path === PREFIX + '/statistics' && req.method === 'GET') {
         if ([...url.searchParams.keys()].some(key => !['boundary', 'childId'].includes(key))) return send(res, 400, { error: 'invalid_input' });
         const child = queryChild();
